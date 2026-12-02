@@ -11,6 +11,7 @@ mod aztec_decode;
 pub mod datamatrix;
 mod datamatrix_decode;
 pub mod pdf417;
+mod pdf417_decode;
 mod pdf417_table;
 pub mod qrcode;
 mod qrcode_decode;
