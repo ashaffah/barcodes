@@ -8,6 +8,7 @@
 #![forbid(unsafe_code)]
 
 pub mod addon;
+mod decode;
 pub mod ean13;
 pub mod ean8;
 pub mod upca;

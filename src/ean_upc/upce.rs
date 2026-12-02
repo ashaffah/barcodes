@@ -35,11 +35,11 @@ const G_CODE: [[bool; 7]; 10] = [
 ];
 
 /// UPC-E end guard: 010101
-const GUARD_END: [bool; 6] = [false, true, false, true, false, true];
+pub(crate) const GUARD_END: [bool; 6] = [false, true, false, true, false, true];
 
 /// Parity pattern for UPC-E indexed by check digit (0–9).
 /// `false` = L-code, `true` = G-code for positions 0..6.
-const UPCE_PARITY: [[bool; 6]; 10] = [
+pub(crate) const UPCE_PARITY: [[bool; 6]; 10] = [
     [true, true, true, false, false, false], // 0  EEEOOO
     [true, true, false, true, false, false], // 1  EEOEOO
     [true, true, false, false, true, false], // 2  EEOOEO

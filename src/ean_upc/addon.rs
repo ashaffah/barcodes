@@ -24,10 +24,11 @@ use crate::common::{
 };
 
 /// Parity per digit for EAN-2, indexed by value mod 4 (`true` = G).
-const EAN2_PARITY: [[bool; 2]; 4] = [[false, false], [false, true], [true, false], [true, true]];
+pub(crate) const EAN2_PARITY: [[bool; 2]; 4] =
+    [[false, false], [false, true], [true, false], [true, true]];
 
 /// Parity per digit for EAN-5, indexed by the check value (`true` = G).
-const EAN5_PARITY: [[bool; 5]; 10] = [
+pub(crate) const EAN5_PARITY: [[bool; 5]; 10] = [
     [true, true, false, false, false],
     [true, false, true, false, false],
     [true, false, false, true, false],

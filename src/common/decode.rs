@@ -1,0 +1,135 @@
+//! Decoding support shared by all symbologies.
+//!
+//! Decoders read a symbol back from its modules, the same `&[bool]` layout
+//! that [`encode_into`](crate::common::traits::BarcodeEncoder::encode_into)
+//! writes, and write the data into a caller-provided byte buffer. Like the
+//! encoders they are `no_std` and do not allocate.
+#![forbid(unsafe_code)]
+
+use core::fmt;
+
+use super::types::Encoded;
+
+/// Why a symbol could not be decoded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum DecodeError {
+    /// No symbol of this symbology was found in the modules.
+    NotFound,
+    /// The symbol was read but its check digit or checksum does not match.
+    Checksum,
+    /// The modules have the shape of the symbology but do not form a valid
+    /// symbol.
+    Format(&'static str),
+    /// Too many damaged codewords for the error correction to repair.
+    TooManyErrors,
+    /// The output buffer is too small for the decoded data.
+    BufferTooSmall,
+}
+
+impl fmt::Display for DecodeError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            DecodeError::NotFound => write!(f, "no symbol found"),
+            DecodeError::Checksum => write!(f, "checksum mismatch"),
+            DecodeError::Format(msg) => write!(f, "invalid symbol: {msg}"),
+            DecodeError::TooManyErrors => write!(f, "too many errors to correct"),
+            DecodeError::BufferTooSmall => write!(f, "output buffer too small"),
+        }
+    }
+}
+
+#[cfg(feature = "std")]
+impl std::error::Error for DecodeError {}
+
+/// AIM symbology identifier (ISO/IEC 15424) of a decoded symbol, such as
+/// `]E0` for EAN-13 or `]d2` for GS1 DataMatrix.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Identifier([u8; 3]);
+
+impl Identifier {
+    pub(crate) const fn new(code: u8, modifier: u8) -> Self {
+        Identifier([b']', code, modifier])
+    }
+
+    /// The identifier as text, e.g. `"]C1"`.
+    pub fn as_str(&self) -> &str {
+        // Built from ASCII bytes only.
+        core::str::from_utf8(&self.0).unwrap_or("]??")
+    }
+}
+
+impl fmt::Display for Identifier {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// The result of a successful decode: the data is in `out[..len]`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Decoded {
+    /// Number of bytes written to the output buffer.
+    pub len: usize,
+    /// AIM symbology identifier. GS1 data is marked by `]C1` (GS1-128),
+    /// `]e0` (GS1 DataBar), `]d2` (GS1 DataMatrix), `]Q3` (GS1 QR Code) or
+    /// `]z1` (GS1 Aztec Code); its FNC1 separators are written as GS (0x1D).
+    pub identifier: Identifier,
+}
+
+/// A decoder that reads a symbol back from its modules.
+pub trait BarcodeDecoder {
+    /// Decode the symbol described by `symbol` from `modules` (the layout
+    /// [`encode_into`](crate::common::traits::BarcodeEncoder::encode_into)
+    /// writes) into `out`.
+    ///
+    /// Linear decoders accept light modules (a quiet zone) on either side of
+    /// the symbol.
+    ///
+    /// # Errors
+    ///
+    /// See [`DecodeError`].
+    fn decode_into(
+        symbol: Encoded,
+        modules: &[bool],
+        out: &mut [u8],
+    ) -> Result<Decoded, DecodeError>;
+}
+
+/// Byte output with overflow reported as [`DecodeError::BufferTooSmall`].
+pub(crate) struct ByteOut<'a> {
+    buf: &'a mut [u8],
+    len: usize,
+}
+
+impl<'a> ByteOut<'a> {
+    pub(crate) fn new(buf: &'a mut [u8]) -> Self {
+        ByteOut { buf, len: 0 }
+    }
+
+    pub(crate) fn push(&mut self, b: u8) -> Result<(), DecodeError> {
+        *self
+            .buf
+            .get_mut(self.len)
+            .ok_or(DecodeError::BufferTooSmall)? = b;
+        self.len += 1;
+        Ok(())
+    }
+
+    pub(crate) fn finish(self, identifier: Identifier) -> Decoded {
+        Decoded {
+            len: self.len,
+            identifier,
+        }
+    }
+}
+
+/// The modules of a linear symbol with light modules trimmed from both ends.
+pub(crate) fn linear_row(symbol: Encoded, modules: &[bool]) -> Result<&[bool], DecodeError> {
+    let Encoded::Linear { len, .. } = symbol else {
+        return Err(DecodeError::NotFound);
+    };
+    let row = modules.get(..len).ok_or(DecodeError::NotFound)?;
+    let start = row.iter().position(|&m| m).ok_or(DecodeError::NotFound)?;
+    let end = row.iter().rposition(|&m| m).map_or(start, |e| e + 1);
+    Ok(&row[start..end])
+}
