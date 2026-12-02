@@ -121,10 +121,15 @@ fn rs_encode_dm(data: &[u8], ec_count: usize, out: &mut [u8]) {
 
 // ---- ASCII encoding --------------------------------------------------------
 
+/// Upper Shift: the next ASCII-mode codeword encodes a byte value + 128.
+const UPPER_SHIFT: u8 = 235;
+
 /// Encode input bytes in Data Matrix ASCII mode into `out`, returning the count.
 ///
-/// ASCII values 1-128 are encoded as value + 1 (so 0 is unused).
-/// Digit pairs 00-99 are encoded as 130+value.
+/// Bytes 0-127 are encoded as value + 1, digit pairs 00-99 as 130 + value.
+/// Bytes 128-255 take an Upper Shift codeword (235) followed by value - 127,
+/// as in Zint and ZXing. No ECI is written, so a UTF-8 string is stored as its
+/// raw bytes, the same as the QR Code, Aztec and PDF417 encoders here.
 fn ascii_encode(input: &[u8], out: &mut [u8]) -> Result<usize, EncodeError> {
     let mut n = 0;
     let mut push = |v: u8| -> Result<(), EncodeError> {
@@ -139,9 +144,12 @@ fn ascii_encode(input: &[u8], out: &mut [u8]) -> Result<usize, EncodeError> {
             let val = (input[i] - b'0') * 10 + (input[i + 1] - b'0');
             push(130 + val)?;
             i += 2;
-        } else {
-            // Single ASCII
+        } else if input[i] < 128 {
             push(input[i] + 1)?;
+            i += 1;
+        } else {
+            push(UPPER_SHIFT)?;
+            push(input[i] - 127)?;
             i += 1;
         }
     }
@@ -591,6 +599,8 @@ mod tests {
             "HELLO WORLD",
             "f3411c82-1c70-4207-977e-99f5580e7e3b",
             core::str::from_utf8(&a62).unwrap(), // → 32×32 (multi-region)
+            "Caf\u{e9} 1",
+            "\u{65e5}\u{672c} 1",
         ];
         for &input in inputs {
             let mut buf = [false; MAX_CELLS];
@@ -610,12 +620,15 @@ mod tests {
             // Decode ASCII payload and compare to the input bytes.
             let mut dec = [0u8; MAX_DATA_CW * 2];
             let mut dn = 0;
+            let mut upper = false;
             for &c in data {
                 match c {
                     129 => break,
+                    UPPER_SHIFT => upper = true,
                     1..=128 => {
-                        dec[dn] = c - 1;
+                        dec[dn] = if upper { c + 127 } else { c - 1 };
                         dn += 1;
+                        upper = false;
                     }
                     130..=229 => {
                         let vv = c - 130;
