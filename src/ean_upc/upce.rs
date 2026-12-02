@@ -160,7 +160,7 @@ fn parse_and_validate(input: &str) -> Result<(u8, [u8; 6], u8), EncodeError> {
 /// - 0, 1, 2: manufacturer = d[0..2] + last digit + "0000", product = d[2..5]
 /// - 3: manufacturer = d[0..3] + "00000", product = d[3..5]  
 /// - 4: manufacturer = d[0..4] + "00000", product = d[4..5] (padded)
-/// - 5-9: manufacturer = d[0..5] + "00000", product = "0000" + d[5]
+/// - 5-9: manufacturer = d[0..5] + "00000", product = "0000" + `d[5]`
 pub fn expand_to_upca(number_system: u8, six: &[u8; 6]) -> [u8; 12] {
     let mut upca = [0u8; 12];
     upca[0] = number_system;

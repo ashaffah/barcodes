@@ -22,9 +22,9 @@ use crate::common::{errors::EncodeError, traits::BarcodeEncoder, types::Encoded}
 ///
 /// # Creation
 ///
-/// - High-level: Use [`encode_text`] or [`encode_binary`].
-/// - Mid-level: Use [`encode_segments_to_codewords`] and [`encode_codewords`].
-/// - Low-level: Directly construct with [`encode_codewords`].
+/// - High-level: Use [`encode_text`](QrCode::encode_text) or [`encode_binary`](QrCode::encode_binary).
+/// - Mid-level: Use [`encode_segments_to_codewords`](QrCode::encode_segments_to_codewords) and [`encode_codewords`](QrCode::encode_codewords).
+/// - Low-level: Directly construct with [`encode_codewords`](QrCode::encode_codewords).
 ///
 /// # Example
 ///
@@ -79,8 +79,8 @@ impl<'a> QrCode<'a> {
     /// # Parameters
     ///
     /// - `text`: The text to encode.
-    /// - `tempbuffer`: Temporary buffer, at least [`Version::MAX.buffer_len`] bytes.
-    /// - `outbuffer`: Output buffer, at least [`Version::MAX.buffer_len`] bytes.
+    /// - `tempbuffer`: Temporary buffer, at least [`Version::MAX.buffer_len()`](Version::buffer_len) bytes.
+    /// - `outbuffer`: Output buffer, at least [`Version::MAX.buffer_len()`](Version::buffer_len) bytes.
     /// - `options`: Encoding options including error correction level, version range, mask, and boost flag.
     ///
     /// # Returns
@@ -172,14 +172,14 @@ impl<'a> QrCode<'a> {
 
     /// Encodes binary data into a QR code.
     ///
-    /// Similar to [`encode_text`], but for arbitrary byte data. The input data must fit within the
+    /// Similar to [`encode_text`](Self::encode_text), but for arbitrary byte data. The input data must fit within the
     /// specified version range and error correction level.
     ///
     /// # Parameters
     ///
     /// - `dataandtempbuffer`: Buffer containing data (first `datalen` bytes) and temporary space.
     /// - `datalen`: Length of the data to encode.
-    /// - `outbuffer`: Output buffer, at least [`Version::MAX.buffer_len`] bytes.
+    /// - `outbuffer`: Output buffer, at least [`Version::MAX.buffer_len()`](Version::buffer_len) bytes.
     /// - `options`: Encoding options including error correction level, version range, mask, and boost flag.
     ///
     /// # Returns
@@ -1245,7 +1245,8 @@ impl QrCodeEcc {
 /// A segment of data in a QR code.
 ///
 /// Supports numeric, alphanumeric, byte, or ECI modes. Segments are immutable and created using
-/// factory functions like [`make_numeric`], [`make_alphanumeric`], or [`make_bytes`].
+/// factory functions like [`make_numeric`](QrSegment::make_numeric),
+/// [`make_alphanumeric`](QrSegment::make_alphanumeric), or [`make_bytes`](QrSegment::make_bytes).
 pub struct QrSegment<'a> {
     // The mode indicator of this segment. Accessed through mode().
     mode: QrSegmentMode,

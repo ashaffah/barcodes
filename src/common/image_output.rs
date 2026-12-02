@@ -1,4 +1,4 @@
-//! Image rendering for [`BarcodeOutput`] and [`QrCode`].
+//! Image rendering for [`BarcodeOutput`] and [`QrCode`](crate::twod::qrcode::QrCode).
 //!
 //! This module is only available when the `image` feature is enabled.
 //!
