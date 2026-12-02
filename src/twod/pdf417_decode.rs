@@ -11,7 +11,10 @@
 
 use super::pdf417::Pdf417;
 use super::pdf417_table::CODEWORD_TABLE;
-use crate::common::decode::{BarcodeDecoder, ByteOut, DecodeError, Decoded, Identifier};
+use crate::common::decode::{
+    BarcodeDecoder, ByteOut, DecodeError, Decoded, Identifier, ImageDecoder, ImageView,
+};
+use crate::common::scan::{Binary, MAX_RUNS, round};
 use crate::common::types::Encoded;
 
 const START_PATTERN: u32 = 0x1fea8;
@@ -614,6 +617,44 @@ impl BarcodeDecoder for Pdf417 {
         out: &mut [u8],
     ) -> Result<Decoded, DecodeError> {
         decode_pdf417(symbol, modules, out)
+    }
+}
+
+impl ImageDecoder for Pdf417 {
+    /// Reads the module size from the start pattern (17 modules), samples
+    /// the rows at that pitch and merges repeated rows.
+    fn decode_image(image: &ImageView<'_>, out: &mut [u8]) -> Result<Decoded, DecodeError> {
+        let bin = Binary::new(image)?;
+        let bb = bin.bounding_box().ok_or(DecodeError::NotFound)?;
+        let mut runs = [0u16; MAX_RUNS];
+        let (n, x) = bin.row_runs(bb.top + bb.height() / 2, bb.left, bb.right, &mut runs);
+        if n < 8 || x != bb.left {
+            return Err(DecodeError::NotFound);
+        }
+        let m = runs[..8].iter().map(|&r| r as f32).sum::<f32>() / 17.0;
+        let c = round((bb.width() as f32 / m - 69.0) / 17.0);
+        if !(1..=MAX_COLS).contains(&c) {
+            return Err(DecodeError::NotFound);
+        }
+        let width = 17 * c + 69;
+        let mx = bb.width() as f32 / width as f32;
+        let rows = round(bb.height() as f32 / mx).max(1);
+        let my = bb.height() as f32 / rows as f32;
+        let mut grid = [false; (17 * MAX_COLS + 69) * 2 * MAX_ROWS];
+        let kept = bin.sample_distinct_rows(
+            bb.left as f32,
+            bb.top as f32,
+            mx,
+            my,
+            width,
+            rows,
+            &mut grid,
+        )?;
+        let symbol = Encoded::Matrix {
+            width,
+            height: kept,
+        };
+        decode_pdf417(symbol, &grid, out)
     }
 }
 

@@ -18,8 +18,9 @@ use super::databar_expanded::{
     ISOIEC_PUNCT,
 };
 use crate::common::decode::{
-    BarcodeDecoder, ByteOut, DecodeError, Decoded, Identifier, linear_row,
+    BarcodeDecoder, ByteOut, DecodeError, Decoded, Identifier, ImageDecoder, ImageView, linear_row,
 };
+use crate::common::scan::{Binary, MAX_RUNS, ModuleDecoder, fit_modules, module_count, round};
 use crate::common::types::Encoded;
 
 const ID: Identifier = Identifier::new(b'e', b'0');
@@ -671,6 +672,65 @@ impl BarcodeDecoder for DataBarExpandedStacked {
         decode_expanded(&inner[..len], out)
     }
 }
+
+/// Reads a stacked DataBar symbol from an image: the module size comes from
+/// a row of the top stack row, then the whole symbol is sampled with repeated
+/// rows merged. The left edge is tried as the symbol's first module and one
+/// module further left, since the first column can be light in every row.
+fn decode_stacked_image(
+    img: &ImageView,
+    out: &mut [u8],
+    decode: ModuleDecoder,
+) -> Result<Decoded, DecodeError> {
+    let bin = Binary::new(img)?;
+    let bb = bin.bounding_box().ok_or(DecodeError::NotFound)?;
+    let mut runs = [0u16; MAX_RUNS];
+    let y = bb.top + (bb.height() / 10).max(1).min(bb.height() - 1);
+    let (n, x) = bin.row_runs(y, bb.left, bb.right, &mut runs);
+    let k = module_count(&runs[..n]).ok_or(DecodeError::NotFound)?;
+    let (m, first) = fit_modules(&runs[..n], x, k).ok_or(DecodeError::NotFound)?;
+    let rows = round(bb.height() as f32 / m).max(1);
+    let my = bb.height() as f32 / rows as f32;
+    let mut grid = [false; 600 * MAX_ROWS];
+    let mut error = DecodeError::NotFound;
+    for lead in [0f32, 1.0] {
+        // The fitted row starts at `first`; other rows may start whole
+        // modules further left.
+        let shift = round((first - bb.left as f32) / m) as f32;
+        let x0 = first - (shift + lead) * m;
+        let cols = round((bb.right as f32 + 1.0 - x0) / m) + 1;
+        let Ok(kept) = bin.sample_distinct_rows(x0, bb.top as f32, m, my, cols, rows, &mut grid)
+        else {
+            continue;
+        };
+        let symbol = Encoded::Matrix {
+            width: cols,
+            height: kept,
+        };
+        match decode(symbol, &grid, out) {
+            Ok(d) => return Ok(d),
+            Err(DecodeError::BufferTooSmall) => return Err(DecodeError::BufferTooSmall),
+            Err(DecodeError::NotFound) => {}
+            Err(e) => error = e,
+        }
+    }
+    Err(error)
+}
+
+macro_rules! stacked_image_decoder {
+    ($($t:ty),*) => {
+        $(
+            impl ImageDecoder for $t {
+                fn decode_image(image: &ImageView<'_>, out: &mut [u8]) -> Result<Decoded, DecodeError> {
+                    decode_stacked_image(image, out, <$t as BarcodeDecoder>::decode_into)
+                }
+            }
+        )*
+    };
+}
+stacked_image_decoder!(DataBarStacked, DataBarStackedOmni, DataBarExpandedStacked);
+
+crate::common::scan::linear_image_decoder!(DataBar, DataBarLimited, DataBarExpanded);
 
 #[cfg(test)]
 mod tests {

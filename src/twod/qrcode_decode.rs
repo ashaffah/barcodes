@@ -12,8 +12,11 @@ use super::qrcode::{
     ALPHANUMERIC_CHARSET, ECC_CODEWORDS_PER_BLOCK, Gs1QrCode, NUM_ERROR_CORRECTION_BLOCKS, QrCode,
     QrCodeEcc, Version,
 };
-use crate::common::decode::{BarcodeDecoder, ByteOut, DecodeError, Decoded, Identifier};
+use crate::common::decode::{
+    BarcodeDecoder, ByteOut, DecodeError, Decoded, Identifier, ImageDecoder, ImageView,
+};
 use crate::common::reed_solomon::{Field, correct};
+use crate::common::scan::{Binary, MAX_RUNS, round};
 use crate::common::types::Encoded;
 
 const GS: u8 = 0x1D;
@@ -351,6 +354,62 @@ impl BarcodeDecoder for Gs1QrCode {
         out: &mut [u8],
     ) -> Result<Decoded, DecodeError> {
         let d = QrCode::decode_into(symbol, modules, out)?;
+        if !matches!(d.identifier.as_str(), "]Q3" | "]Q4") {
+            return Err(DecodeError::NotFound);
+        }
+        Ok(d)
+    }
+}
+
+/// Reads a QR Code from an image: the top edge of the top-left finder
+/// pattern is 7 modules wide, which gives the module size and so the version.
+fn decode_qr_image(img: &ImageView, out: &mut [u8]) -> Result<Decoded, DecodeError> {
+    let bin = Binary::new(img)?;
+    let bb = bin.bounding_box().ok_or(DecodeError::NotFound)?;
+    let mut runs = [0u16; MAX_RUNS];
+    // First along the top edge, then through the middle of the finder's
+    // outer ring, away from blended edge pixels.
+    let (n, x) = bin.row_runs(bb.top, bb.left, bb.right, &mut runs);
+    if n == 0 || x != bb.left {
+        return Err(DecodeError::NotFound);
+    }
+    let y = bb.top + (runs[0] as f32 / 14.0) as usize;
+    let (n, x) = bin.row_runs(y, bb.left, bb.right, &mut runs);
+    if n == 0 || x != bb.left {
+        return Err(DecodeError::NotFound);
+    }
+    let m = runs[0] as f32 / 7.0;
+    let estimate = round((bb.width() as f32 / m - 17.0) / 4.0);
+    let mut grid = [false; 177 * 177];
+    let mut error = DecodeError::NotFound;
+    for v in [estimate, estimate + 1, estimate.saturating_sub(1)] {
+        if !(1..=40).contains(&v) {
+            continue;
+        }
+        let size = 17 + 4 * v;
+        let (mx, my) = (
+            bb.width() as f32 / size as f32,
+            bb.height() as f32 / size as f32,
+        );
+        bin.sample(bb.left as f32, bb.top as f32, mx, my, size, size, &mut grid)?;
+        match decode_qr(&grid[..size * size], size, out) {
+            Ok(d) => return Ok(d),
+            Err(DecodeError::BufferTooSmall) => return Err(DecodeError::BufferTooSmall),
+            Err(e) => error = e,
+        }
+    }
+    Err(error)
+}
+
+impl ImageDecoder for QrCode<'_> {
+    fn decode_image(image: &ImageView<'_>, out: &mut [u8]) -> Result<Decoded, DecodeError> {
+        decode_qr_image(image, out)
+    }
+}
+
+impl ImageDecoder for Gs1QrCode {
+    fn decode_image(image: &ImageView<'_>, out: &mut [u8]) -> Result<Decoded, DecodeError> {
+        let d = decode_qr_image(image, out)?;
         if !matches!(d.identifier.as_str(), "]Q3" | "]Q4") {
             return Err(DecodeError::NotFound);
         }

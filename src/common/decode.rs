@@ -18,6 +18,36 @@
 //! assert_eq!(decoded.identifier.as_str(), "]d2");
 //! assert_eq!(&out[..decoded.len], b"011234567890123110ABC123");
 //! ```
+//!
+//! [`ImageDecoder`] reads the same symbols from an 8-bit grayscale image.
+//! Here a symbol drawn at 3 pixels per module stands in for a scan:
+//!
+//! ```rust
+//! use barcodes::common::decode::{ImageDecoder, ImageView};
+//! use barcodes::common::traits::BarcodeEncoder;
+//! use barcodes::common::types::Encoded;
+//! use barcodes::ean_upc::ean13::Ean13;
+//!
+//! let mut bars = [false; 95];
+//! let Encoded::Linear { len, .. } = Ean13::encode_into("5901234123457", &mut bars).unwrap()
+//! else { unreachable!() };
+//! let (scale, quiet, height) = (3, 11, 40);
+//! let width = (len + 2 * quiet) * scale;
+//! let mut pixels = [255u8; (95 + 22) * 3 * 40];
+//! for y in 0..height {
+//!     for x in 0..width {
+//!         let m = x / scale;
+//!         if m >= quiet && m - quiet < len && bars[m - quiet] {
+//!             pixels[y * width + x] = 0;
+//!         }
+//!     }
+//! }
+//!
+//! let image = ImageView::new(&pixels, width, height).unwrap();
+//! let mut out = [0u8; 16];
+//! let decoded = Ean13::decode_image(&image, &mut out).unwrap();
+//! assert_eq!(&out[..decoded.len], b"5901234123457");
+//! ```
 #![forbid(unsafe_code)]
 
 use core::fmt;
@@ -107,6 +137,75 @@ pub trait BarcodeDecoder {
         modules: &[bool],
         out: &mut [u8],
     ) -> Result<Decoded, DecodeError>;
+}
+
+/// An 8-bit grayscale image (0 is black, 255 is white), borrowed from the
+/// caller, for [`ImageDecoder`].
+#[derive(Debug, Clone, Copy)]
+pub struct ImageView<'a> {
+    pixels: &'a [u8],
+    width: usize,
+    height: usize,
+    stride: usize,
+}
+
+impl<'a> ImageView<'a> {
+    /// An image of `width` × `height` pixels stored row by row without
+    /// padding. Returns `None` if a side is 0 or `pixels` is too short.
+    pub fn new(pixels: &'a [u8], width: usize, height: usize) -> Option<Self> {
+        Self::with_stride(pixels, width, height, width)
+    }
+
+    /// Like [`new`](Self::new), with rows starting `stride` bytes apart.
+    pub fn with_stride(
+        pixels: &'a [u8],
+        width: usize,
+        height: usize,
+        stride: usize,
+    ) -> Option<Self> {
+        if width == 0 || height == 0 || stride < width {
+            return None;
+        }
+        let needed = (height - 1).checked_mul(stride)?.checked_add(width)?;
+        (pixels.len() >= needed).then_some(ImageView {
+            pixels,
+            width,
+            height,
+            stride,
+        })
+    }
+
+    /// Width in pixels.
+    pub fn width(&self) -> usize {
+        self.width
+    }
+
+    /// Height in pixels.
+    pub fn height(&self) -> usize {
+        self.height
+    }
+
+    pub(crate) fn get(&self, x: usize, y: usize) -> u8 {
+        self.pixels[y * self.stride + x]
+    }
+}
+
+/// A decoder that reads a symbol from a grayscale image.
+///
+/// The image must hold one upright symbol, dark on a light background, such
+/// as a rendered symbol or a straight scan or crop of one. A global threshold
+/// separates dark from light, the module size is measured from a pattern of
+/// the symbology, and the sampled modules go to its
+/// [`BarcodeDecoder`]. Rotated, skewed or perspective-distorted symbols, as
+/// in camera photos, are not found yet; neither are light-on-dark symbols.
+pub trait ImageDecoder {
+    /// Decode the symbol in `image` into `out`.
+    ///
+    /// # Errors
+    ///
+    /// [`DecodeError::NotFound`] if no symbol of this symbology is found,
+    /// otherwise as [`BarcodeDecoder::decode_into`].
+    fn decode_image(image: &ImageView<'_>, out: &mut [u8]) -> Result<Decoded, DecodeError>;
 }
 
 /// Byte output with overflow reported as [`DecodeError::BufferTooSmall`].

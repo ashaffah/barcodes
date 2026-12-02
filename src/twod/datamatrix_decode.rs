@@ -11,8 +11,11 @@ use super::datamatrix::{
     DataMatrix, FNC1, Gs1DataMatrix, MAX_BLOCK_DATA, MAX_DATA_CW, MAX_EC, MAX_EC_TOTAL, RECTANGLE,
     SQUARE, Size, UPPER_SHIFT, ec_position, ecc200_placement,
 };
-use crate::common::decode::{BarcodeDecoder, ByteOut, DecodeError, Decoded, Identifier};
+use crate::common::decode::{
+    BarcodeDecoder, ByteOut, DecodeError, Decoded, Identifier, ImageDecoder, ImageView,
+};
 use crate::common::reed_solomon::{Field, correct};
+use crate::common::scan::{Binary, MAX_RUNS};
 use crate::common::types::Encoded;
 
 const GS: u8 = 0x1D;
@@ -335,6 +338,69 @@ impl BarcodeDecoder for Gs1DataMatrix {
         out: &mut [u8],
     ) -> Result<Decoded, DecodeError> {
         let d = decode_dm(symbol, modules, out)?;
+        if !matches!(d.identifier.as_str(), "]d2" | "]d5") {
+            return Err(DecodeError::NotFound);
+        }
+        Ok(d)
+    }
+}
+
+/// Reads a Data Matrix from an image. The timing patterns along the top row
+/// and right column alternate one module at a time and end with a light
+/// module (every size has an even number of rows and columns), so their run
+/// counts give the columns and rows.
+fn decode_dm_image(img: &ImageView, out: &mut [u8]) -> Result<Decoded, DecodeError> {
+    let bin = Binary::new(img)?;
+    let bb = bin.bounding_box().ok_or(DecodeError::NotFound)?;
+    let mut runs = [0u16; MAX_RUNS];
+    let (n, _) = bin.row_runs(bb.top, bb.left, bb.right, &mut runs);
+    let m0 = bb.width() as f32 / (n + 1) as f32;
+    let (n, _) = bin.row_runs(bb.top + (m0 / 2.0) as usize, bb.left, bb.right, &mut runs);
+    let cols = n + 1;
+    let x = bb.right.saturating_sub((m0 / 2.0) as usize);
+    let (n, _) = bin.col_runs(x, bb.top, bb.bottom, &mut runs);
+    let rows = n + 1;
+    let mut grid = [false; 144 * 144];
+    let mut error = DecodeError::NotFound;
+    for sz in SQUARE.iter().chain(RECTANGLE.iter()) {
+        if sz.cols.abs_diff(cols) > 2 || sz.rows.abs_diff(rows) > 2 {
+            continue;
+        }
+        let (mx, my) = (
+            bb.width() as f32 / sz.cols as f32,
+            bb.height() as f32 / sz.rows as f32,
+        );
+        bin.sample(
+            bb.left as f32,
+            bb.top as f32,
+            mx,
+            my,
+            sz.cols,
+            sz.rows,
+            &mut grid,
+        )?;
+        let symbol = Encoded::Matrix {
+            width: sz.cols,
+            height: sz.rows,
+        };
+        match decode_dm(symbol, &grid, out) {
+            Ok(d) => return Ok(d),
+            Err(DecodeError::BufferTooSmall) => return Err(DecodeError::BufferTooSmall),
+            Err(e) => error = e,
+        }
+    }
+    Err(error)
+}
+
+impl ImageDecoder for DataMatrix {
+    fn decode_image(image: &ImageView<'_>, out: &mut [u8]) -> Result<Decoded, DecodeError> {
+        decode_dm_image(image, out)
+    }
+}
+
+impl ImageDecoder for Gs1DataMatrix {
+    fn decode_image(image: &ImageView<'_>, out: &mut [u8]) -> Result<Decoded, DecodeError> {
+        let d = decode_dm_image(image, out)?;
         if !matches!(d.identifier.as_str(), "]d2" | "]d5") {
             return Err(DecodeError::NotFound);
         }

@@ -10,7 +10,10 @@
 use super::imb::{Imb, crc11};
 use super::imb_table::{APPX_D_I, APPX_D_II, APPX_D_IV};
 use super::rm4scc::{CHECK_TOP_BOTTOM, RM4KIX, Rm4scc};
-use crate::common::decode::{BarcodeDecoder, ByteOut, DecodeError, Decoded, Identifier};
+use crate::common::decode::{
+    BarcodeDecoder, ByteOut, DecodeError, Decoded, Identifier, ImageDecoder, ImageView,
+};
+use crate::common::scan::{Binary, MAX_RUNS, ModuleDecoder};
 use crate::common::types::Encoded;
 
 const ID: Identifier = Identifier::new(b'X', b'0');
@@ -193,6 +196,60 @@ impl BarcodeDecoder for Rm4scc {
             })?;
         }
         Ok(o.finish(ID))
+    }
+}
+
+/// Reads a 4-state symbol from an image: every bar crosses the middle of the
+/// bounding box (the tracker), and a bar is an ascender or descender when it
+/// reaches the top or bottom fifth of the box.
+fn decode_postal_image(
+    img: &ImageView,
+    out: &mut [u8],
+    decode: ModuleDecoder,
+) -> Result<Decoded, DecodeError> {
+    let bin = Binary::new(img)?;
+    let bb = bin.bounding_box().ok_or(DecodeError::NotFound)?;
+    let h = bb.height();
+    let y = bb.top + h / 2;
+    let mut runs = [0u16; MAX_RUNS];
+    let (n, x0) = bin.row_runs(y, bb.left, bb.right, &mut runs);
+    let bars = n.div_ceil(2);
+    if !(2..=MAX_BARS).contains(&bars) {
+        return Err(DecodeError::NotFound);
+    }
+    let width = 2 * bars - 1;
+    let mut grid = [false; 3 * (2 * MAX_BARS - 1)];
+    let mut x = x0;
+    for (i, &r) in runs[..n].iter().enumerate() {
+        if i % 2 == 0 {
+            let col = x + r as usize / 2;
+            let (mut top, mut bottom) = (y, y);
+            while top > bb.top && bin.dark(col, top - 1) {
+                top -= 1;
+            }
+            while bottom < bb.bottom && bin.dark(col, bottom + 1) {
+                bottom += 1;
+            }
+            // Bars sit at even columns, gaps at odd ones, like the encoder's.
+            grid[i] = top <= bb.top + h / 5;
+            grid[width + i] = true;
+            grid[2 * width + i] = bottom + h / 5 >= bb.bottom;
+        }
+        x += r as usize;
+    }
+    let symbol = Encoded::Matrix { width, height: 3 };
+    decode(symbol, &grid[..3 * width], out)
+}
+
+impl ImageDecoder for Imb {
+    fn decode_image(image: &ImageView<'_>, out: &mut [u8]) -> Result<Decoded, DecodeError> {
+        decode_postal_image(image, out, Imb::decode_into)
+    }
+}
+
+impl ImageDecoder for Rm4scc {
+    fn decode_image(image: &ImageView<'_>, out: &mut [u8]) -> Result<Decoded, DecodeError> {
+        decode_postal_image(image, out, Rm4scc::decode_into)
     }
 }
 

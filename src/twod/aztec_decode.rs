@@ -10,8 +10,11 @@
 #![forbid(unsafe_code)]
 
 use super::aztec::{Aztec, Gs1Aztec, WORD_SIZE, total_bits_in_layer};
-use crate::common::decode::{BarcodeDecoder, ByteOut, DecodeError, Decoded, Identifier};
+use crate::common::decode::{
+    BarcodeDecoder, ByteOut, DecodeError, Decoded, Identifier, ImageDecoder, ImageView,
+};
 use crate::common::reed_solomon::{Field, correct};
+use crate::common::scan::{Binary as BinaryImage, MAX_RUNS};
 use crate::common::types::Encoded;
 
 /// Bits in a full-range 32-layer symbol.
@@ -493,6 +496,112 @@ impl BarcodeDecoder for Gs1Aztec {
         out: &mut [u8],
     ) -> Result<Decoded, DecodeError> {
         let d = decode_aztec(symbol, modules, out)?;
+        if !matches!(d.identifier.as_str(), "]z1" | "]z4") {
+            return Err(DecodeError::NotFound);
+        }
+        Ok(d)
+    }
+}
+
+/// Finds the bull's-eye centre on a line of `runs` starting at `origin`: 7
+/// runs of about equal width, light, dark, light, dark (the centre module),
+/// light, dark, light. Returns the centre and the module size of the
+/// candidate closest to `near`.
+fn bulls_eye(runs: &[u16], origin: usize, near: f32) -> Option<(f32, f32)> {
+    let mut best: Option<(f32, f32)> = None;
+    let mut pos = origin as f32;
+    let mut starts = [0f32; MAX_RUNS];
+    for (i, &r) in runs.iter().enumerate() {
+        starts[i] = pos;
+        pos += r as f32;
+    }
+    for i in (1..runs.len().saturating_sub(6)).step_by(2) {
+        let w = &runs[i..i + 7];
+        let mean = w.iter().map(|&r| r as f32).sum::<f32>() / 7.0;
+        if w.iter()
+            .any(|&r| (r as f32) < 0.5 * mean || (r as f32) > 1.5 * mean)
+        {
+            continue;
+        }
+        // Edge to similar edge over 6 modules, and the middle of the dark
+        // rings at distance 2, so a threshold that thickens bars cancels out.
+        let module = (starts[i + 6] - starts[i]) / 6.0;
+        let centre = (starts[i + 1] + starts[i + 6]) / 2.0;
+        if best.is_none_or(|(c, _)| (centre - near).abs() < (c - near).abs()) {
+            best = Some((centre, module));
+        }
+    }
+    best
+}
+
+/// In full-range symbols the centre row and column are reference grid lines
+/// that alternate one module at a time from edge to edge, which measures the
+/// module size over the whole symbol. Returns that size when `runs` look like
+/// such a line, else `m`.
+fn grid_line_module(runs: &[u16], m: f32) -> f32 {
+    let span: u32 = runs.iter().map(|&r| r as u32).sum();
+    let line = span as f32 / runs.len().max(1) as f32;
+    let even = runs
+        .iter()
+        .all(|&r| (r as f32) > 0.5 * line && (r as f32) < 1.5 * line);
+    if runs.len() > 15 && even && (line - m).abs() < 0.25 * m {
+        line
+    } else {
+        m
+    }
+}
+
+/// Reads an Aztec Code from an image: the bull's-eye gives the centre and
+/// module size, and a square grid around it goes to the module decoder,
+/// which reads the size from the mode message.
+fn decode_aztec_image(img: &ImageView, out: &mut [u8]) -> Result<Decoded, DecodeError> {
+    let bin = BinaryImage::new(img)?;
+    let bb = bin.bounding_box().ok_or(DecodeError::NotFound)?;
+    let mut runs = [0u16; MAX_RUNS];
+    let mid_x = (bb.left + bb.right) as f32 / 2.0;
+    let mid_y = (bb.top + bb.bottom) as f32 / 2.0;
+    let (n, x0) = bin.row_runs(mid_y as usize, bb.left, bb.right, &mut runs);
+    let (cx, _) = bulls_eye(&runs[..n], x0, mid_x).ok_or(DecodeError::NotFound)?;
+    let (n, y0) = bin.col_runs(cx as usize, bb.top, bb.bottom, &mut runs);
+    let (cy, my) = bulls_eye(&runs[..n], y0, mid_y).ok_or(DecodeError::NotFound)?;
+    let (n, x0) = bin.row_runs(cy as usize, bb.left, bb.right, &mut runs);
+    let (cx, mut mx) = bulls_eye(&runs[..n], x0, cx).ok_or(DecodeError::NotFound)?;
+    mx = grid_line_module(&runs[..n], mx);
+    let (n, _) = bin.col_runs(cx as usize, bb.top, bb.bottom, &mut runs);
+    let my = grid_line_module(&runs[..n], my);
+    let reach = [
+        cx - bb.left as f32,
+        bb.right as f32 + 1.0 - cx,
+        cy - bb.top as f32,
+        bb.bottom as f32 + 1.0 - cy,
+    ]
+    .into_iter()
+    .fold(0f32, f32::max);
+    let half = (reach / mx.min(my)) as usize + 2;
+    let size = 2 * half + 1;
+    const MAX: usize = 161;
+    if size > MAX {
+        return Err(DecodeError::NotFound);
+    }
+    let mut grid = [false; MAX * MAX];
+    let (x0, y0) = (cx - (half as f32 + 0.5) * mx, cy - (half as f32 + 0.5) * my);
+    bin.sample(x0, y0, mx, my, size, size, &mut grid)?;
+    let symbol = Encoded::Matrix {
+        width: size,
+        height: size,
+    };
+    decode_aztec(symbol, &grid, out)
+}
+
+impl ImageDecoder for Aztec {
+    fn decode_image(image: &ImageView<'_>, out: &mut [u8]) -> Result<Decoded, DecodeError> {
+        decode_aztec_image(image, out)
+    }
+}
+
+impl ImageDecoder for Gs1Aztec {
+    fn decode_image(image: &ImageView<'_>, out: &mut [u8]) -> Result<Decoded, DecodeError> {
+        let d = decode_aztec_image(image, out)?;
         if !matches!(d.identifier.as_str(), "]z1" | "]z4") {
             return Err(DecodeError::NotFound);
         }

@@ -17,8 +17,9 @@
 //!
 //! Every encoder type also implements
 //! [`BarcodeDecoder`](common::decode::BarcodeDecoder), which reads a symbol
-//! back from its modules into a byte buffer, also without allocating. See
-//! [`common::decode`].
+//! back from its modules into a byte buffer, and
+//! [`ImageDecoder`](common::decode::ImageDecoder), which reads it from a
+//! grayscale image. Neither allocates. See [`common::decode`].
 //!
 //! ## Modules
 //!

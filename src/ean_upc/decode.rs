@@ -236,6 +236,8 @@ impl BarcodeDecoder for Ean5 {
     }
 }
 
+crate::common::scan::linear_image_decoder!(super::ean13::Ean13, UpcA, Ean8, UpcE, Ean2, Ean5);
+
 #[cfg(test)]
 mod tests {
     use super::*;
