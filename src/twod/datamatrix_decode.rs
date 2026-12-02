@@ -9,7 +9,7 @@
 
 use super::datamatrix::{
     DataMatrix, FNC1, Gs1DataMatrix, MAX_BLOCK_DATA, MAX_DATA_CW, MAX_EC, MAX_EC_TOTAL, RECTANGLE,
-    SQUARE, Size, UPPER_SHIFT, ecc200_placement,
+    SQUARE, Size, UPPER_SHIFT, ec_position, ecc200_placement,
 };
 use crate::common::decode::{BarcodeDecoder, ByteOut, DecodeError, Decoded, Identifier};
 use crate::common::reed_solomon::{Field, correct};
@@ -36,18 +36,6 @@ fn read_codewords(sz: &Size, at: &dyn Fn(usize, usize) -> bool, cw: &mut [u8]) -
     };
     ecc200_placement(sz.rows / rr * dr, sz.cols / rc * dc, &mut sink);
     total
-}
-
-/// Position of error correction codeword `j` of block `b`. In 144×144
-/// symbols from Zint, BWIPP and ZXing the blocks are rotated ("skewed", see
-/// zxing-cpp issue 259); other encoders, including this crate's, do not.
-fn ec_position(sz: &Size, blocks: usize, b: usize, j: usize, skewed: bool) -> usize {
-    let n = sz.data + b + j * blocks;
-    match (skewed, b < 8) {
-        (false, _) => n,
-        (true, true) => n + 2,
-        (true, false) => n - 8,
-    }
 }
 
 /// Corrects each interleaved block of `cw` in place.
@@ -312,14 +300,16 @@ fn decode_dm(symbol: Encoded, modules: &[bool], out: &mut [u8]) -> Result<Decode
         return Err(DecodeError::NotFound);
     }
     let mut cw = [0u8; MAX_DATA_CW + MAX_EC_TOTAL];
+    // 144×144 symbols come in two block layouts (see `ec_position`): the
+    // rotated one first, as most encoders write it, then the plain one.
+    let skewed = sz.rows == 144;
     read_codewords(sz, &at, &mut cw);
-    if let Err(e) = correct_blocks(sz, &mut cw, false) {
-        // 144×144 symbols may use the rotated block layout instead.
-        if sz.rows != 144 {
+    if let Err(e) = correct_blocks(sz, &mut cw, skewed) {
+        if !skewed {
             return Err(e);
         }
         read_codewords(sz, &at, &mut cw);
-        correct_blocks(sz, &mut cw, true)?;
+        correct_blocks(sz, &mut cw, false)?;
     }
     let mut o = ByteOut::new(out);
     let modifier = decode_data(&cw[..sz.data], &mut o)?;
@@ -384,6 +374,56 @@ mod tests {
                 assert_eq!(d.identifier.as_str(), "]d1");
             }
         }
+    }
+
+    #[test]
+    fn test_144_reads_both_block_layouts() {
+        let mut text = [b'0'; 2800];
+        for (k, b) in text.iter_mut().enumerate() {
+            *b = b'0' + (k * 7 % 10) as u8;
+        }
+        let text = core::str::from_utf8(&text).unwrap();
+        let mut buf = [false; 144 * 144];
+        let mut out = [0u8; 4096];
+        let r = DataMatrix::encode_into(text, &mut buf).unwrap();
+        assert_eq!(
+            r,
+            Encoded::Matrix {
+                width: 144,
+                height: 144
+            }
+        );
+        let d = DataMatrix::decode_into(r, &buf, &mut out).unwrap();
+        assert_eq!(&out[..d.len], text.as_bytes());
+
+        // Rewrite the symbol with the plain (unrotated) block layout.
+        let sz = &SQUARE[SQUARE.len() - 1];
+        let blocks = sz.data.div_ceil(sz.block_data);
+        let mut cw = [0u8; MAX_DATA_CW + MAX_EC_TOTAL];
+        read_codewords(sz, &|r, c| buf[r * 144 + c], &mut cw);
+        let mut plain = cw;
+        for b in 0..blocks {
+            for j in 0..sz.block_ec {
+                plain[ec_position(sz, blocks, b, j, false)] =
+                    cw[ec_position(sz, blocks, b, j, true)];
+            }
+        }
+        let mut grid = buf;
+        let (dr, dc) = (sz.region_rows - 2, sz.region_cols - 2);
+        ecc200_placement(
+            144 / sz.region_rows * dr,
+            144 / sz.region_cols * dc,
+            &mut |mr, mc, tag| {
+                if tag > 1 {
+                    let pr = mr / dr * sz.region_rows + 1 + mr % dr;
+                    let pc = mc / dc * sz.region_cols + 1 + mc % dc;
+                    grid[pr * 144 + pc] = plain[(tag >> 3) as usize - 1] >> (tag & 7) & 1 == 1;
+                }
+            },
+        );
+        assert_ne!(grid, buf);
+        let d = DataMatrix::decode_into(r, &grid, &mut out).unwrap();
+        assert_eq!(&out[..d.len], text.as_bytes());
     }
 
     #[test]

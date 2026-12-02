@@ -526,6 +526,21 @@ impl BarcodeEncoder for DataMatrix {
     }
 }
 
+/// Position in the codeword sequence of error correction codeword `j` of
+/// block `b`. With `skewed`, the error correction blocks of a 144×144 symbol
+/// are rotated: block b takes the codewords of block b + 2 (the last two take
+/// those of blocks 0 and 1). Zint, BWIPP and ZXing write 144×144 symbols this
+/// way and libdmtx does not (see zxing-cpp issue 259); this encoder follows
+/// Zint.
+pub(crate) fn ec_position(sz: &Size, blocks: usize, b: usize, j: usize, skewed: bool) -> usize {
+    let n = sz.data + b + j * blocks;
+    match (skewed, b < 8) {
+        (false, _) => n,
+        (true, true) => n + 2,
+        (true, false) => n - 8,
+    }
+}
+
 /// Builds the smallest symbol of `shape` that holds the data codewords
 /// `data_cw` into `buf`: padding, Reed-Solomon error correction and module
 /// placement.
@@ -555,7 +570,8 @@ fn encode_codewords(
     }
 
     // Block b holds data codewords b, b + blocks, b + 2 × blocks, ...; its
-    // error correction codewords are interleaved the same way.
+    // error correction codewords are interleaved the same way, rotated in
+    // 144×144 symbols.
     for b in 0..blocks {
         let mut block = [0u8; MAX_BLOCK_DATA];
         let mut k = 0;
@@ -566,7 +582,7 @@ fn encode_codewords(
         let mut ec = [0u8; MAX_EC];
         rs_encode_dm(&block[..k], sz.block_ec, &mut ec);
         for (j, &e) in ec[..sz.block_ec].iter().enumerate() {
-            cw[sz.data + b + j * blocks] = e;
+            cw[ec_position(&sz, blocks, b, j, sz.rows == 144)] = e;
         }
     }
 
