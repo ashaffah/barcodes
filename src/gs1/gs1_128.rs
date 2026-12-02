@@ -15,11 +15,9 @@
 //! ```
 #![forbid(unsafe_code)]
 
+use super::element_string::{AiSegment, MAX_SEGMENTS, parse_parenthesized};
 use crate::common::{errors::EncodeError, traits::BarcodeEncoder, types::Encoded};
 use crate::linear::code128::{FNC1, MAX_SYMBOLS, START_B, STOP, compute_check, symbols_to_bars};
-
-/// Maximum number of AI segments supported in a single symbol.
-const MAX_SEGMENTS: usize = 32;
 
 // ---- AI definitions --------------------------------------------------------
 
@@ -82,7 +80,7 @@ impl BarcodeEncoder for Gs1_128 {
         }
 
         let mut segments = [AiSegment { ai: "", data: "" }; MAX_SEGMENTS];
-        let count = parse_gs1(input.trim(), &mut segments)?;
+        let count = parse_parenthesized(input.trim(), &mut segments)?;
         let len = build_barcode(&segments[..count], buf)?;
 
         Ok(Encoded::Linear { len, height: 50 })
@@ -93,72 +91,7 @@ impl BarcodeEncoder for Gs1_128 {
     }
 }
 
-// ---- Types -----------------------------------------------------------------
-
-/// An (AI, data) pair borrowing slices of the input string — no allocation.
-#[derive(Clone, Copy)]
-struct AiSegment<'a> {
-    ai: &'a str,
-    data: &'a str,
-}
-
 // ---- Helpers ---------------------------------------------------------------
-
-/// Parse parenthesized AI format into `out`, returning the number of segments.
-fn parse_gs1<'a>(
-    input: &'a str,
-    out: &mut [AiSegment<'a>; MAX_SEGMENTS],
-) -> Result<usize, EncodeError> {
-    let bytes = input.as_bytes();
-    let mut pos = 0;
-    let mut count = 0;
-
-    while pos < bytes.len() {
-        if bytes[pos] != b'(' {
-            return Err(EncodeError::InvalidInput("expected '(' at start of AI"));
-        }
-        pos += 1; // skip '('
-
-        // Read AI digits until ')'
-        let ai_start = pos;
-        while pos < bytes.len() && bytes[pos] != b')' {
-            if !bytes[pos].is_ascii_digit() {
-                return Err(EncodeError::InvalidInput("AI must contain only digits"));
-            }
-            pos += 1;
-        }
-        if pos >= bytes.len() {
-            return Err(EncodeError::InvalidInput(
-                "unclosed '(' in AI specification",
-            ));
-        }
-        let ai = &input[ai_start..pos];
-        pos += 1; // skip ')'
-
-        // Read data until next '(' or end of string
-        let data_start = pos;
-        while pos < bytes.len() && bytes[pos] != b'(' {
-            pos += 1;
-        }
-        let data = &input[data_start..pos];
-
-        if data.is_empty() {
-            return Err(EncodeError::InvalidInput("AI has no data"));
-        }
-
-        if count >= MAX_SEGMENTS {
-            return Err(EncodeError::DataTooLong);
-        }
-        out[count] = AiSegment { ai, data };
-        count += 1;
-    }
-
-    if count == 0 {
-        return Err(EncodeError::InvalidInput("no valid AIs found in input"));
-    }
-
-    Ok(count)
-}
 
 /// Build the Code 128 symbol sequence for a GS1-128 barcode, writing bars into `buf`.
 ///
@@ -224,7 +157,7 @@ mod tests {
 
     fn parse(input: &str) -> ([AiSegment<'_>; MAX_SEGMENTS], usize) {
         let mut segs = [AiSegment { ai: "", data: "" }; MAX_SEGMENTS];
-        let n = parse_gs1(input, &mut segs).unwrap();
+        let n = parse_parenthesized(input, &mut segs).unwrap();
         (segs, n)
     }
 

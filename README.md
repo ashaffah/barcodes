@@ -237,6 +237,30 @@ let svg = output.to_svg_string();
 println!("{svg}");
 ```
 
+### GS1 element strings
+
+Parse the raw data a scanner returns (no parentheses, GS `0x1D` after each
+variable-length AI) and write it back. Neither function allocates; `String` is
+used here only to collect the output.
+
+```rust
+use barcodes::gs1::{AiSegment, MAX_SEGMENTS, parse_element_string, write_element_string};
+
+let raw = "90NIE-CONTOH\x1d10B-CONTOH\x1d1729103121CONTOH-I-0111";
+let mut segments = [AiSegment::default(); MAX_SEGMENTS];
+let n = parse_element_string(raw, &mut segments).unwrap();
+for seg in &segments[..n] {
+    println!("({}) {}", seg.ai, seg.data); // (90) NIE-CONTOH, (10) B-CONTOH, (17) 291031, ...
+}
+
+let mut out = String::new();
+write_element_string(&segments[..n], &mut out).unwrap();
+assert_eq!(out, raw);
+```
+
+`parse_parenthesized` reads the `(01)...(10)...` form into the same `AiSegment`
+array.
+
 ### EAN-8
 
 ```rust
@@ -384,7 +408,7 @@ compile error.
 | `barcodes::common`  | Shared traits, types, errors, and output helpers |
 | `barcodes::ean_upc` | EAN-13, EAN-8, UPC-A, UPC-E                      |
 | `barcodes::linear`  | Code 128, Code 39, Code 93, Codabar, ITF         |
-| `barcodes::gs1`     | GS1-128, GS1 DataBar                             |
+| `barcodes::gs1`     | GS1-128, GS1 DataBar, GS1 element strings        |
 | `barcodes::twod`    | PDF417, Data Matrix, Aztec Code, QR Code         |
 | `barcodes::postal`  | USPS IMb, Royal Mail RM4SCC                      |
 
