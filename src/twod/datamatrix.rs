@@ -14,6 +14,7 @@
 #![forbid(unsafe_code)]
 
 use crate::common::{errors::EncodeError, traits::BarcodeEncoder, types::Encoded};
+use crate::gs1::element_string::{self, AiSegment, GS, MAX_SEGMENTS, parse_parenthesized};
 
 // ---- Fixed capacity bounds (largest supported 48×48 symbol) ----------------
 
@@ -422,46 +423,138 @@ impl BarcodeEncoder for DataMatrix {
         let mut data_cw = [0u8; MAX_DATA_CW + 1];
         let n = ascii_encode(input.as_bytes(), &mut data_cw)?;
 
-        // Find the smallest symbol whose data capacity fits.
-        let params = SYMBOL_PARAMS
-            .iter()
-            .find(|&&(_, _, _, data_cap, _)| n <= data_cap)
-            .ok_or(EncodeError::DataTooLong)?;
-
-        let (size, data_region, regions, data_cap, ec_count) = *params;
-
-        // Pad to the data capacity. ECC 200 uses codeword 129 for the first
-        // pad, then the "253-state" pseudo-random algorithm for the rest.
-        let mut padded = [0u8; MAX_DATA_CW];
-        padded[..n].copy_from_slice(&data_cw[..n]);
-        if n < data_cap {
-            padded[n] = 129;
-            let mut i = n + 1;
-            while i < data_cap {
-                let pos = i + 1; // 1-based codeword position
-                let r = ((149 * pos) % 253) + 1;
-                let v = 129 + r;
-                padded[i] = if v > 254 { (v - 254) as u8 } else { v as u8 };
-                i += 1;
-            }
-        }
-        let data = &padded[..data_cap];
-
-        // Compute RS error correction.
-        let mut ec = [0u8; MAX_EC];
-        rs_encode_dm(data, ec_count, &mut ec);
-
-        // Build the grid directly into the caller buffer.
-        build_grid(size, data_region, regions, data, &ec[..ec_count], buf)?;
-
-        Ok(Encoded::Matrix {
-            width: size,
-            height: size,
-        })
+        encode_codewords(&data_cw[..n], buf)
     }
 
     fn symbology_name() -> &'static str {
         "Data Matrix"
+    }
+}
+
+/// Builds the smallest symbol that holds the data codewords `data_cw` into
+/// `buf`: padding, Reed-Solomon error correction and module placement.
+fn encode_codewords(data_cw: &[u8], buf: &mut [bool]) -> Result<Encoded, EncodeError> {
+    let n = data_cw.len();
+    // Find the smallest symbol whose data capacity fits.
+    let params = SYMBOL_PARAMS
+        .iter()
+        .find(|&&(_, _, _, data_cap, _)| n <= data_cap)
+        .ok_or(EncodeError::DataTooLong)?;
+
+    let (size, data_region, regions, data_cap, ec_count) = *params;
+
+    // Pad to the data capacity. ECC 200 uses codeword 129 for the first
+    // pad, then the "253-state" pseudo-random algorithm for the rest.
+    let mut padded = [0u8; MAX_DATA_CW];
+    padded[..n].copy_from_slice(data_cw);
+    if n < data_cap {
+        padded[n] = 129;
+        let mut i = n + 1;
+        while i < data_cap {
+            let pos = i + 1; // 1-based codeword position
+            let r = ((149 * pos) % 253) + 1;
+            let v = 129 + r;
+            padded[i] = if v > 254 { (v - 254) as u8 } else { v as u8 };
+            i += 1;
+        }
+    }
+    let data = &padded[..data_cap];
+
+    // Compute RS error correction.
+    let mut ec = [0u8; MAX_EC];
+    rs_encode_dm(data, ec_count, &mut ec);
+
+    // Build the grid directly into the caller buffer.
+    build_grid(size, data_region, regions, data, &ec[..ec_count], buf)?;
+
+    Ok(Encoded::Matrix {
+        width: size,
+        height: size,
+    })
+}
+
+// ---- GS1 DataMatrix --------------------------------------------------------
+
+/// FNC1 codeword: in first position it marks the symbol as GS1 DataMatrix,
+/// elsewhere it separates element strings.
+const FNC1: u8 = 232;
+
+/// GS1 DataMatrix encoder (Data Matrix ECC 200 carrying GS1 element strings).
+///
+/// The symbol starts with the FNC1 codeword, and an FNC1 codeword follows
+/// every variable-length AI except the last, as Zint and ZXing do. A reader
+/// reports such a symbol with the symbology identifier `]d2` and transmits
+/// each separator as GS (`0x1D`), so the scanned text can be read back with
+/// [`parse_element_string`](crate::gs1::parse_element_string).
+///
+/// [`BarcodeEncoder::encode_into`] accepts parenthesized input such as
+/// `"(01)12345678901231(10)ABC123"`; [`Gs1DataMatrix::encode_segments_into`]
+/// takes segments directly, for example from
+/// [`parse_element_string`](crate::gs1::parse_element_string).
+///
+/// Each AI must be known, predefined-length AIs must have exactly their data
+/// length, and data must be printable ASCII.
+///
+/// # Example
+///
+/// ```rust
+/// use barcodes::common::traits::BarcodeEncoder;
+/// use barcodes::common::types::Encoded;
+/// use barcodes::twod::datamatrix::Gs1DataMatrix;
+///
+/// let mut buf = [false; 48 * 48];
+/// let Encoded::Matrix { width, .. } =
+///     Gs1DataMatrix::encode_into("(01)12345678901231(17)291031(10)ABC123", &mut buf).unwrap()
+/// else { unreachable!() };
+/// assert!(width >= 10);
+/// ```
+pub struct Gs1DataMatrix;
+
+impl Gs1DataMatrix {
+    /// Encodes `segments` into a GS1 DataMatrix symbol written to `buf`.
+    ///
+    /// # Errors
+    ///
+    /// - [`EncodeError::InvalidInput`] for an unknown AI, empty data, or
+    ///   predefined-length data of the wrong length.
+    /// - [`EncodeError::InvalidCharacter`] for data outside printable ASCII.
+    /// - [`EncodeError::DataTooLong`] if the data does not fit a 48×48 symbol.
+    /// - [`EncodeError::BufferTooSmall`] if `buf` is smaller than the symbol.
+    pub fn encode_segments_into(
+        segments: &[AiSegment<'_>],
+        buf: &mut [bool],
+    ) -> Result<Encoded, EncodeError> {
+        // ASCII mode packs at most two digits per codeword, so a longer
+        // element string cannot fit the largest symbol anyway.
+        let mut text = [0u8; 2 * MAX_DATA_CW];
+        let text = element_string::encode_element_string(segments, &mut text)?;
+
+        let mut data_cw = [0u8; MAX_DATA_CW + 1];
+        data_cw[0] = FNC1;
+        let mut n = 1;
+        for (i, part) in text.split(|&b| b == GS).enumerate() {
+            if i > 0 {
+                *data_cw.get_mut(n).ok_or(EncodeError::DataTooLong)? = FNC1;
+                n += 1;
+            }
+            n += ascii_encode(part, data_cw.get_mut(n..).ok_or(EncodeError::DataTooLong)?)?;
+        }
+
+        encode_codewords(&data_cw[..n], buf)
+    }
+}
+
+impl BarcodeEncoder for Gs1DataMatrix {
+    type Input = str;
+
+    fn encode_into(input: &str, buf: &mut [bool]) -> Result<Encoded, EncodeError> {
+        let mut segments = [AiSegment::default(); MAX_SEGMENTS];
+        let count = parse_parenthesized(input.trim(), &mut segments)?;
+        Self::encode_segments_into(&segments[..count], buf)
+    }
+
+    fn symbology_name() -> &'static str {
+        "GS1 DataMatrix"
     }
 }
 
@@ -682,5 +775,113 @@ mod tests {
     fn test_svg_output() {
         let svg = DataMatrix::encode("Test").unwrap().to_svg_string();
         assert!(svg.starts_with("<svg "));
+    }
+
+    /// Reads the data codewords back from a GS1 DataMatrix symbol and decodes
+    /// them as a reader would: leading FNC1 dropped, later FNC1 as GS.
+    fn decode_gs1(buf: &[bool], size: usize, out: &mut [u8]) -> usize {
+        let (_, dr, regions, data_cap, _) = *SYMBOL_PARAMS.iter().find(|p| p.0 == size).unwrap();
+        let mut cw = [0u8; MAX_DATA_CW + MAX_EC];
+        recover(buf, size, dr, regions, &mut cw);
+        assert_eq!(cw[0], FNC1, "first codeword must be FNC1");
+        let mut n = 0;
+        for &c in &cw[1..data_cap] {
+            match c {
+                129 => break,
+                1..=128 => {
+                    out[n] = c - 1;
+                    n += 1;
+                }
+                130..=229 => {
+                    out[n] = b'0' + (c - 130) / 10;
+                    out[n + 1] = b'0' + (c - 130) % 10;
+                    n += 2;
+                }
+                FNC1 => {
+                    out[n] = GS;
+                    n += 1;
+                }
+                _ => panic!("unexpected codeword {c}"),
+            }
+        }
+        n
+    }
+
+    #[test]
+    fn test_gs1_kopler_element_string() {
+        let raw = "90NIE-CONTOH\x1d10B-CONTOH\x1d1729103121CONTOH-I-0111";
+        let mut segs = [AiSegment::default(); MAX_SEGMENTS];
+        let count = crate::gs1::parse_element_string(raw, &mut segs).unwrap();
+
+        let mut buf = [false; MAX_CELLS];
+        let Encoded::Matrix { width, .. } =
+            Gs1DataMatrix::encode_segments_into(&segs[..count], &mut buf).unwrap()
+        else {
+            panic!("expected matrix")
+        };
+        let mut dec = [0u8; 2 * MAX_DATA_CW];
+        let n = decode_gs1(&buf, width, &mut dec);
+        assert_eq!(&dec[..n], raw.as_bytes());
+    }
+
+    #[test]
+    fn test_gs1_parenthesized_matches_segments() {
+        let mut a = [false; MAX_CELLS];
+        let mut b = [false; MAX_CELLS];
+        let ra = Gs1DataMatrix::encode_into("(01)12345678901231(10)ABC(17)291031", &mut a).unwrap();
+        let segs = [
+            AiSegment {
+                ai: "01",
+                data: "12345678901231",
+            },
+            AiSegment {
+                ai: "10",
+                data: "ABC",
+            },
+            AiSegment {
+                ai: "17",
+                data: "291031",
+            },
+        ];
+        let rb = Gs1DataMatrix::encode_segments_into(&segs, &mut b).unwrap();
+        assert_eq!(ra, rb);
+        assert_eq!(a, b);
+
+        let Encoded::Matrix { width, .. } = ra else {
+            panic!("expected matrix")
+        };
+        let mut dec = [0u8; 2 * MAX_DATA_CW];
+        let n = decode_gs1(&a, width, &mut dec);
+        assert_eq!(&dec[..n], b"011234567890123110ABC\x1d17291031");
+    }
+
+    #[test]
+    fn test_gs1_errors() {
+        let mut buf = [false; MAX_CELLS];
+        assert!(Gs1DataMatrix::encode_into("", &mut buf).is_err());
+        assert_eq!(
+            Gs1DataMatrix::encode_into("(05)123", &mut buf),
+            Err(EncodeError::InvalidInput("unknown AI"))
+        );
+        assert_eq!(
+            Gs1DataMatrix::encode_into("(17)2910", &mut buf),
+            Err(EncodeError::InvalidInput(
+                "AI data does not match its fixed length"
+            ))
+        );
+        let long = [b'1'; 400];
+        let segs = [AiSegment {
+            ai: "91",
+            data: core::str::from_utf8(&long).unwrap(),
+        }];
+        assert_eq!(
+            Gs1DataMatrix::encode_segments_into(&segs, &mut buf),
+            Err(EncodeError::DataTooLong)
+        );
+    }
+
+    #[test]
+    fn test_gs1_symbology_name() {
+        assert_eq!(Gs1DataMatrix::symbology_name(), "GS1 DataMatrix");
     }
 }

@@ -55,7 +55,7 @@ use crate::common::errors::EncodeError;
 pub const MAX_SEGMENTS: usize = 32;
 
 /// GS (group separator), the FNC1 separator in a raw element string.
-const GS: u8 = 0x1D;
+pub(crate) const GS: u8 = 0x1D;
 
 /// An (AI, data) pair borrowing slices of the input string.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -337,6 +337,61 @@ pub fn write_element_string<W: fmt::Write>(segments: &[AiSegment<'_>], out: &mut
     Ok(())
 }
 
+// ---- Encoder support -------------------------------------------------------
+
+/// Checks `segments` and writes them as an element string into `buf`.
+///
+/// Encoders that place the element string in a symbol (Data Matrix, QR Code)
+/// use this so they never emit data a reader would split differently: each AI
+/// must be known, predefined-length data must have its exact length, and data
+/// must be printable ASCII (a GS or non-ASCII byte inside data would be read
+/// as a separator or corrupt the symbol).
+pub(crate) fn encode_element_string<'b>(
+    segments: &[AiSegment<'_>],
+    buf: &'b mut [u8],
+) -> Result<&'b [u8], EncodeError> {
+    if segments.is_empty() {
+        return Err(EncodeError::InvalidInput("no valid AIs found in input"));
+    }
+    for seg in segments {
+        if ai_length(seg.ai) != Some(seg.ai.len()) || !seg.ai.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(EncodeError::InvalidInput("unknown AI"));
+        }
+        if seg.data.is_empty() {
+            return Err(EncodeError::InvalidInput("AI has no data"));
+        }
+        if fixed_data_length(seg.ai).is_some_and(|n| n != seg.data.len()) {
+            return Err(EncodeError::InvalidInput(
+                "AI data does not match its fixed length",
+            ));
+        }
+        if let Some(c) = seg.data.chars().find(|c| !(' '..='~').contains(c)) {
+            return Err(EncodeError::InvalidCharacter(c));
+        }
+    }
+
+    struct Sink<'s> {
+        buf: &'s mut [u8],
+        len: usize,
+    }
+    impl fmt::Write for Sink<'_> {
+        fn write_str(&mut self, s: &str) -> fmt::Result {
+            let end = self.len + s.len();
+            self.buf
+                .get_mut(self.len..end)
+                .ok_or(fmt::Error)?
+                .copy_from_slice(s.as_bytes());
+            self.len = end;
+            Ok(())
+        }
+    }
+
+    let mut sink = Sink { buf, len: 0 };
+    write_element_string(segments, &mut sink).map_err(|_| EncodeError::DataTooLong)?;
+    let Sink { buf, len } = sink;
+    Ok(&buf[..len])
+}
+
 // ---- Tests -----------------------------------------------------------------
 
 #[cfg(test)]
@@ -537,5 +592,49 @@ mod tests {
         assert_eq!(fixed_data_length("410"), Some(13));
         assert_eq!(fixed_data_length("23"), None);
         assert_eq!(fixed_data_length("422"), None);
+    }
+
+    #[test]
+    fn test_encode_element_string_checks() {
+        let mut buf = [0u8; 64];
+        let ok = encode_element_string(&[seg("10", "A"), seg("17", "291031")], &mut buf).unwrap();
+        assert_eq!(ok, b"10A\x1d17291031");
+
+        let mut buf = [0u8; 64];
+        let check = |segs: &[AiSegment<'_>]| encode_element_string(segs, &mut [0u8; 64]).err();
+        assert_eq!(
+            check(&[]),
+            Some(EncodeError::InvalidInput("no valid AIs found in input"))
+        );
+        assert_eq!(
+            check(&[seg("05", "1")]),
+            Some(EncodeError::InvalidInput("unknown AI"))
+        );
+        assert_eq!(
+            check(&[seg("310", "1")]),
+            Some(EncodeError::InvalidInput("unknown AI"))
+        );
+        assert_eq!(
+            check(&[seg("10", "")]),
+            Some(EncodeError::InvalidInput("AI has no data"))
+        );
+        assert_eq!(
+            check(&[seg("17", "2910")]),
+            Some(EncodeError::InvalidInput(
+                "AI data does not match its fixed length"
+            ))
+        );
+        assert_eq!(
+            check(&[seg("10", "A\x1dB")]),
+            Some(EncodeError::InvalidCharacter('\x1d'))
+        );
+        assert_eq!(
+            check(&[seg("10", "\u{e9}")]),
+            Some(EncodeError::InvalidCharacter('\u{e9}'))
+        );
+        assert_eq!(
+            encode_element_string(&[seg("10", "ABCDEFGH")], &mut buf[..4]),
+            Err(EncodeError::DataTooLong)
+        );
     }
 }
