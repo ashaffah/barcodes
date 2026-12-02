@@ -96,6 +96,7 @@ which streams into any `core::fmt::Write` sink.
 | GS1-128                     | `barcodes::gs1::gs1_128`     | ✅     |
 | GS1 DataBar Omnidirectional | `barcodes::gs1::databar`     | ✅     |
 | GS1 DataMatrix              | `barcodes::twod::datamatrix` | ✅     |
+| GS1 QR Code                 | `barcodes::twod::qrcode`     | ✅     |
 | PDF417                      | `barcodes::twod::pdf417`     | ✅     |
 | Data Matrix (ECC 200)       | `barcodes::twod::datamatrix` | ✅     |
 | Aztec Code                  | `barcodes::twod::aztec`      | ✅     |
@@ -262,15 +263,16 @@ assert_eq!(out, raw);
 `parse_parenthesized` reads the `(01)...(10)...` form into the same `AiSegment`
 array.
 
-### GS1 DataMatrix
+### GS1 DataMatrix and GS1 QR Code
 
-`Gs1DataMatrix` takes parenthesized input like `Gs1_128`, or segments from
-`parse_element_string` through `encode_segments_into`:
+`Gs1DataMatrix` and `Gs1QrCode` take parenthesized input like `Gs1_128`, or
+segments from `parse_element_string` through `encode_segments_into`:
 
 ```rust
 use barcodes::common::traits::BarcodeEncoder;
 use barcodes::gs1::{AiSegment, MAX_SEGMENTS, parse_element_string};
 use barcodes::twod::datamatrix::Gs1DataMatrix;
+use barcodes::twod::qrcode::Gs1QrCode;
 
 let output = Gs1DataMatrix::encode("(01)12345678901231(17)291031(10)ABC123").unwrap();
 let svg = output.to_svg_string();
@@ -279,8 +281,8 @@ println!("{svg}");
 let raw = "90NIE-CONTOH\x1d10B-CONTOH\x1d1729103121CONTOH-I-0111";
 let mut segments = [AiSegment::default(); MAX_SEGMENTS];
 let n = parse_element_string(raw, &mut segments).unwrap();
-let mut buf = [false; 48 * 48];
-let encoded = Gs1DataMatrix::encode_segments_into(&segments[..n], &mut buf).unwrap();
+let mut buf = [false; 177 * 177];
+let encoded = Gs1QrCode::encode_segments_into(&segments[..n], &mut buf).unwrap();
 println!("{encoded:?}");
 ```
 
