@@ -12,7 +12,7 @@ use super::imb_table::{APPX_D_I, APPX_D_II, APPX_D_IV};
 
 /// 11-bit CRC frame check sequence (USPS-B-3200) over a 13-byte array whose
 /// top two bits are zero.
-fn crc11(bytes: &[u8; 13]) -> u16 {
+pub(crate) fn crc11(bytes: &[u8; 13]) -> u16 {
     const GEN: u32 = 0x0F35;
     let mut fcs: u32 = 0x07FF;
     // Most-significant byte, skipping the 2 unused top bits.

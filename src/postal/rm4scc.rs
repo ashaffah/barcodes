@@ -15,7 +15,7 @@ const MAX_STATES: usize = MAX_CHARS * 4 + 6;
 
 /// Bar states per character value (0–35): 0 = Full, 1 = Ascender, 2 = Descender,
 /// 3 = Tracker.  Source: zint `RM4KIX`.
-const RM4KIX: [[u8; 4]; 36] = [
+pub(crate) const RM4KIX: [[u8; 4]; 36] = [
     [3, 3, 0, 0],
     [3, 2, 1, 0],
     [3, 2, 0, 1],
@@ -55,7 +55,7 @@ const RM4KIX: [[u8; 4]; 36] = [
 ];
 
 /// (top, bottom) contribution for the check-digit sum.  Source: zint.
-const CHECK_TOP_BOTTOM: [[u32; 2]; 36] = [
+pub(crate) const CHECK_TOP_BOTTOM: [[u32; 2]; 36] = [
     [1, 1],
     [1, 2],
     [1, 3],
