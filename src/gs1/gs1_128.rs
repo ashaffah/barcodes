@@ -89,10 +89,11 @@ fn build_barcode(segments: &[AiSegment], buf: &mut [bool]) -> Result<usize, Enco
         for byte in seg.ai.bytes() {
             push!(byte - 0x20);
         }
-        for &byte in seg.data.as_bytes() {
-            if (0x20..=0x7E).contains(&byte) {
-                push!(byte - 0x20);
+        for c in seg.data.chars() {
+            if !(' '..='~').contains(&c) {
+                return Err(EncodeError::InvalidCharacter(c));
             }
+            push!(c as u8 - 0x20);
         }
 
         // FNC1 separator after a variable-length AI (not after the last one).
@@ -198,6 +199,19 @@ mod tests {
         assert_eq!(
             encode_len("(10)AB(17)291031"),
             encode_len("(17)291031(10)AB") + 11
+        );
+    }
+
+    #[test]
+    fn test_rejects_characters_outside_code_set_b() {
+        let mut buf = [false; 2048];
+        assert_eq!(
+            Gs1_128::encode_into("(10)AB\u{e9}C", &mut buf),
+            Err(EncodeError::InvalidCharacter('\u{e9}'))
+        );
+        assert_eq!(
+            Gs1_128::encode_into("(10)A\tB", &mut buf),
+            Err(EncodeError::InvalidCharacter('\t'))
         );
     }
 }
