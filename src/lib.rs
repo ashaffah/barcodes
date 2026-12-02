@@ -23,6 +23,13 @@
 //! - [`postal`]  — USPS IMb and Royal Mail RM4SCC encoders
 #![forbid(unsafe_code)]
 #![no_std]
+// Some docs link to items that exist only with the `alloc` or `image`
+// feature. Those links are checked by `cargo doc --all-features` (also what
+// docs.rs builds); without the features they cannot resolve.
+#![cfg_attr(
+    not(all(feature = "alloc", feature = "image")),
+    allow(rustdoc::broken_intra_doc_links)
+)]
 
 #[cfg(feature = "alloc")]
 extern crate alloc;
