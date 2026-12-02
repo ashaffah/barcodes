@@ -20,7 +20,7 @@ const MAX_DATA: usize = 256;
 // ---- Encoding table --------------------------------------------------------
 
 /// The 43 encodable data characters, indexed by their Code 93 value (0–42).
-const CODE93_CHARS: &[u8] = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ-. $/+%";
+pub(crate) const CODE93_CHARS: &[u8] = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ-. $/+%";
 
 /// Module patterns indexed by character value.
 ///
@@ -28,7 +28,7 @@ const CODE93_CHARS: &[u8] = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ-. $/+%";
 /// characters (reachable as check-character values), and index 47 is the
 /// `*` start/stop character.  Each pattern is a 9-bit module map where the
 /// most-significant bit is the leftmost module: `1` = dark, `0` = light.
-const CODE93_PATTERNS: [u16; 48] = [
+pub(crate) const CODE93_PATTERNS: [u16; 48] = [
     0b100010100, // 0
     0b101001000, // 1
     0b101000100, // 2
@@ -80,7 +80,7 @@ const CODE93_PATTERNS: [u16; 48] = [
 ];
 
 /// Value of the `*` start/stop character.
-const START_STOP: usize = 47;
+pub(crate) const START_STOP: usize = 47;
 
 // ---- Public encoder --------------------------------------------------------
 
@@ -153,7 +153,7 @@ fn char_value(ch: char) -> Option<usize> {
 ///
 /// Weights run 1, 2, 3, … up to `max_weight` from the rightmost character,
 /// then wrap back to 1.
-fn check_value(values: &[usize], max_weight: u32) -> usize {
+pub(crate) fn check_value(values: &[usize], max_weight: u32) -> usize {
     let mut weight = 1u32;
     let mut sum = 0u32;
     for &v in values.iter().rev() {

@@ -17,13 +17,13 @@ use crate::common::{
 
 /// Element widths for a Codabar character: 7 elements in bar/space order
 /// (bar, space, bar, space, bar, space, bar).  `true` = wide, `false` = narrow.
-type Pattern = [bool; 7];
+pub(crate) type Pattern = [bool; 7];
 
 const N: bool = false;
 const W: bool = true;
 
 /// Data characters paired with their element-width patterns.
-const CODABAR_CHARS: &[(char, Pattern)] = &[
+pub(crate) const CODABAR_CHARS: &[(char, Pattern)] = &[
     ('0', [N, N, N, N, N, W, W]),
     ('1', [N, N, N, N, W, W, N]),
     ('2', [N, N, N, W, N, N, W]),
@@ -43,7 +43,7 @@ const CODABAR_CHARS: &[(char, Pattern)] = &[
 ];
 
 /// Start/stop characters paired with their element-width patterns.
-const CODABAR_GUARDS: &[(char, Pattern)] = &[
+pub(crate) const CODABAR_GUARDS: &[(char, Pattern)] = &[
     ('A', [N, N, W, W, N, W, N]),
     ('B', [N, W, N, W, N, N, W]),
     ('C', [N, N, N, W, N, W, W]),

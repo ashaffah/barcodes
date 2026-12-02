@@ -23,7 +23,7 @@ use crate::common::{
 /// ITF encoding patterns indexed by digit 0-9.
 /// Each pattern is 5 booleans: false=narrow, true=wide.
 /// Pattern: NNWWN, WNNNW, NWNNW, WWNNN, NNWNW, WNWNN, NWWNN, NNNWW, WNNWN, NWNWN
-const ITF_TABLE: [[bool; 5]; 10] = [
+pub(crate) const ITF_TABLE: [[bool; 5]; 10] = [
     [false, false, true, true, false], // 0: NNWWN
     [true, false, false, false, true], // 1: WNNNW
     [false, true, false, false, true], // 2: NWNNW
@@ -174,7 +174,7 @@ impl BarcodeEncoder for Itf14 {
 
 /// GS1 mod-10 check digit (ASCII) over ASCII `digits`, weights 3, 1, 3, ...
 /// from the right.
-fn gs1_check_digit(digits: &[u8]) -> u8 {
+pub(crate) fn gs1_check_digit(digits: &[u8]) -> u8 {
     let sum: u32 = digits
         .iter()
         .rev()

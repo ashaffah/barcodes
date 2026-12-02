@@ -115,6 +115,10 @@ impl<'a> ByteOut<'a> {
         Ok(())
     }
 
+    pub(crate) fn len(&self) -> usize {
+        self.len
+    }
+
     pub(crate) fn finish(self, identifier: Identifier) -> Decoded {
         Decoded {
             len: self.len,
