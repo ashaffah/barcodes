@@ -6,18 +6,22 @@
 //! Application Identifiers (AIs) are parsed from parenthesized input such as:
 //! `"(01)12345678901231(10)ABC123"`
 //!
-//! Variable-length AIs are terminated by inserting an FNC1 separator.
+//! Variable-length AIs are terminated by inserting an FNC1 separator. Subsets
+//! are chosen as for [`Code128`](crate::linear::code128::Code128), so runs of
+//! digits use subset C.
 //!
 //! # Structure
 //!
 //! ```text
-//! Start-B  FNC1  [AI data]  [FNC1 separator]  [AI data...]  Check  Stop
+//! Start  FNC1  [AI data]  [FNC1 separator]  [AI data...]  Check  Stop
 //! ```
 #![forbid(unsafe_code)]
 
-use super::element_string::{AiSegment, MAX_SEGMENTS, fixed_data_length, parse_parenthesized};
+use super::element_string::{AiSegment, MAX_SEGMENTS, parse_parenthesized, write_element_string};
 use crate::common::{errors::EncodeError, traits::BarcodeEncoder, types::Encoded};
-use crate::linear::code128::{FNC1, MAX_SYMBOLS, START_B, STOP, compute_check, symbols_to_bars};
+use crate::linear::code128::{
+    MAX_DATA, MAX_SYMBOLS, STOP, compute_check, encode_data, symbols_to_bars,
+};
 
 // ---- Public encoder --------------------------------------------------------
 
@@ -62,52 +66,53 @@ impl BarcodeEncoder for Gs1_128 {
 // ---- Helpers ---------------------------------------------------------------
 
 /// Build the Code 128 symbol sequence for a GS1-128 barcode, writing bars into `buf`.
-///
-/// The whole message is encoded in Code Set B with a leading FNC1 (the GS1
-/// indicator) and FNC1 separators after variable-length AIs.  Code B encodes
-/// every AI and data byte consistently, so the symbol decodes correctly (Code C
-/// numeric compaction is intentionally not used to avoid mode-switch errors).
 fn build_barcode(segments: &[AiSegment], buf: &mut [bool]) -> Result<usize, EncodeError> {
     let mut symbols = [0u8; MAX_SYMBOLS];
-    let mut n = 0;
-    macro_rules! push {
-        ($v:expr) => {{
-            if n >= MAX_SYMBOLS {
-                return Err(EncodeError::DataTooLong);
-            }
-            symbols[n] = $v;
-            n += 1;
-        }};
-    }
-
-    // Start Code B, then FNC1 to mark the symbol as GS1.
-    push!(START_B);
-    push!(FNC1);
-
-    for (i, seg) in segments.iter().enumerate() {
-        // AI digits, then data — all as Code B values.
-        for byte in seg.ai.bytes() {
-            push!(byte - 0x20);
-        }
-        for c in seg.data.chars() {
-            if !(' '..='~').contains(&c) {
-                return Err(EncodeError::InvalidCharacter(c));
-            }
-            push!(c as u8 - 0x20);
-        }
-
-        // FNC1 separator after a variable-length AI (not after the last one).
-        if i + 1 < segments.len() && fixed_data_length(seg.ai).is_none() {
-            push!(FNC1);
-        }
-    }
+    let mut n = data_symbols(segments, &mut symbols[..MAX_SYMBOLS - 2])?;
 
     // Check symbol, then stop.
-    let check = compute_check(&symbols[..n]);
-    push!(check);
-    push!(STOP);
+    symbols[n] = compute_check(&symbols[..n]);
+    n += 1;
+    symbols[n] = STOP;
+    n += 1;
 
     symbols_to_bars(&symbols[..n], buf)
+}
+
+/// Start code and data symbol values: the element string (GS after
+/// variable-length AIs, except the last) with a leading FNC1, the GS1
+/// indicator, and each GS as FNC1.
+fn data_symbols(segments: &[AiSegment], out: &mut [u8]) -> Result<usize, EncodeError> {
+    // A GS or non-printable byte in the data would be read as a separator or
+    // corrupt the symbol.
+    for seg in segments {
+        if let Some(c) = seg.data.chars().find(|c| !(' '..='~').contains(c)) {
+            return Err(EncodeError::InvalidCharacter(c));
+        }
+    }
+
+    struct Sink {
+        bytes: [u8; MAX_DATA],
+        len: usize,
+    }
+    impl core::fmt::Write for Sink {
+        fn write_str(&mut self, s: &str) -> core::fmt::Result {
+            let end = self.len + s.len();
+            self.bytes
+                .get_mut(self.len..end)
+                .ok_or(core::fmt::Error)?
+                .copy_from_slice(s.as_bytes());
+            self.len = end;
+            Ok(())
+        }
+    }
+    let mut text = Sink {
+        bytes: [0; MAX_DATA],
+        len: 0,
+    };
+    write_element_string(segments, &mut text).map_err(|_| EncodeError::DataTooLong)?;
+
+    encode_data(&text.bytes[..text.len], true, true, out)
 }
 
 // ---- Tests -----------------------------------------------------------------
@@ -183,23 +188,33 @@ mod tests {
         assert!(svg.starts_with("<svg "));
     }
 
+    /// Data symbol values (start code first, check and stop excluded).
+    fn symbols(input: &str, out: &mut [u8; MAX_SYMBOLS]) -> usize {
+        let (segs, n) = parse(input);
+        data_symbols(&segs[..n], out).unwrap()
+    }
+
     #[test]
     fn test_no_fnc1_after_predefined_length_ai() {
-        // (3103) and (410) are predefined length by their first two digits,
-        // so no FNC1 follows them and both orders need the same symbol count.
-        assert_eq!(
-            encode_len("(3103)000123(17)291031"),
-            encode_len("(17)291031(3103)000123")
-        );
-        assert_eq!(
-            encode_len("(410)1234567890128(17)291031"),
-            encode_len("(17)291031(410)1234567890128")
-        );
-        // A variable-length AI that is not last adds one FNC1 (11 modules).
-        assert_eq!(
-            encode_len("(10)AB(17)291031"),
-            encode_len("(17)291031(10)AB") + 11
-        );
+        // (3103) and (410) are predefined length by their first two digits, so
+        // only the leading FNC1 (102) appears; a variable-length AI that is not
+        // last adds one.
+        let fnc1s = |input: &str| {
+            let mut out = [0u8; MAX_SYMBOLS];
+            let n = symbols(input, &mut out);
+            out[1..n].iter().filter(|&&v| v == 102).count()
+        };
+        assert_eq!(fnc1s("(3103)000123(17)291031"), 1);
+        assert_eq!(fnc1s("(410)1234567890128(17)291031"), 1);
+        assert_eq!(fnc1s("(10)AB(17)291031"), 2);
+    }
+
+    #[test]
+    fn test_digits_use_subset_c() {
+        // Start C (105), FNC1, then 01 12 34 56 78 90 12 31 as digit pairs.
+        let mut out = [0u8; MAX_SYMBOLS];
+        let n = symbols("(01)12345678901231", &mut out);
+        assert_eq!(&out[..n], &[105, 102, 1, 12, 34, 56, 78, 90, 12, 31]);
     }
 
     #[test]
