@@ -7,7 +7,11 @@
 use core::fmt;
 
 /// A generic encoding error returned when barcode encoding fails.
+///
+/// New variants may be added in minor releases, so matches need a wildcard
+/// arm.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum EncodeError {
     /// The input data is invalid for this symbology (e.g. wrong length).
     InvalidInput(&'static str),
