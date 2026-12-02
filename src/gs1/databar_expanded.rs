@@ -18,19 +18,19 @@ use crate::common::{
 // ---- Tables (ISO/IEC 24724, via zint) --------------------------------------
 
 /// Group start values for data characters (Table 8).
-const EXP_G_SUM: [i32; 5] = [0, 348, 1388, 2948, 3988];
+pub(crate) const EXP_G_SUM: [i32; 5] = [0, 348, 1388, 2948, 3988];
 
 /// Divisor between odd and even subset values, per group.
-const EXP_T_EVEN: [i32; 5] = [4, 20, 52, 104, 204];
+pub(crate) const EXP_T_EVEN: [i32; 5] = [4, 20, 52, 104, 204];
 
 /// Modules in the odd subset (even is 17 - odd), per group.
-const EXP_MODULES: [i32; 5] = [12, 10, 8, 6, 4];
+pub(crate) const EXP_MODULES: [i32; 5] = [12, 10, 8, 6, 4];
 
 /// Widest odd element (widest even is 9 - this), per group.
-const EXP_WIDEST: [i32; 5] = [7, 5, 4, 3, 1];
+pub(crate) const EXP_WIDEST: [i32; 5] = [7, 5, 4, 3, 1];
 
 /// Checksum weights per character position (Table 14).
-const EXP_CHECKSUM_WEIGHT: [[u8; 8]; 23] = [
+pub(crate) const EXP_CHECKSUM_WEIGHT: [[u8; 8]; 23] = [
     [1, 3, 9, 27, 81, 32, 96, 77],
     [20, 60, 180, 118, 143, 7, 21, 63],
     [189, 145, 13, 39, 117, 140, 209, 205],
@@ -57,7 +57,7 @@ const EXP_CHECKSUM_WEIGHT: [[u8; 8]; 23] = [
 ];
 
 /// Finder patterns A1, A2, B1, B2, ... F2 (Table 15).
-const EXP_FINDER: [[u8; 5]; 12] = [
+pub(crate) const EXP_FINDER: [[u8; 5]; 12] = [
     [1, 8, 4, 1, 1],
     [1, 1, 4, 8, 1],
     [3, 6, 4, 1, 1],
@@ -73,7 +73,7 @@ const EXP_FINDER: [[u8; 5]; 12] = [
 ];
 
 /// Finder pattern sequence by symbol size (Table 16).
-const EXP_FINDER_SEQUENCE: [[u8; 11]; 10] = [
+pub(crate) const EXP_FINDER_SEQUENCE: [[u8; 11]; 10] = [
     [1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0],
     [1, 4, 3, 0, 0, 0, 0, 0, 0, 0, 0],
     [1, 6, 3, 8, 0, 0, 0, 0, 0, 0, 0],
@@ -87,7 +87,7 @@ const EXP_FINDER_SEQUENCE: [[u8; 11]; 10] = [
 ];
 
 /// Checksum weight row for each data character, by symbol size.
-const EXP_WEIGHT_ROWS: [[u8; 21]; 10] = [
+pub(crate) const EXP_WEIGHT_ROWS: [[u8; 21]; 10] = [
     [
         0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
     ],
@@ -191,8 +191,8 @@ enum Mode {
 }
 
 const GS: u8 = element_string::GS;
-const ALNUM_PUNCT: &[u8] = b"*,-./";
-const ISOIEC_PUNCT: &[u8] = b"!\"%&'()*+,-./:;<=>?_ ";
+pub(crate) const ALNUM_PUNCT: &[u8] = b"*,-./";
+pub(crate) const ISOIEC_PUNCT: &[u8] = b"!\"%&'()*+,-./:;<=>?_ ";
 
 /// The smallest mode that encodes `c` (FNC1 counts as numeric), if any.
 fn char_type(c: u8) -> Option<Mode> {

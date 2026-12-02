@@ -35,22 +35,22 @@ const COMBINS: [[u16; 6]; 18] = [
 ];
 
 /// Group value sums: outside groups 0..4, inside groups 5..8.
-const G_SUM: [i32; 9] = [0, 161, 961, 2015, 2715, 0, 336, 1036, 1516];
+pub(crate) const G_SUM: [i32; 9] = [0, 161, 961, 2015, 2715, 0, 336, 1036, 1516];
 /// t-values (even for outside, odd for inside).
-const T_EVEN_ODD: [i32; 9] = [1, 10, 34, 70, 126, 4, 20, 48, 81];
+pub(crate) const T_EVEN_ODD: [i32; 9] = [1, 10, 34, 70, 126, 4, 20, 48, 81];
 /// Module counts: outside odd, inside odd, outside even, inside even.
-const MODULES: [i32; 18] = [12, 10, 8, 6, 4, 5, 7, 9, 11, 4, 6, 8, 10, 12, 10, 8, 6, 4];
+pub(crate) const MODULES: [i32; 18] = [12, 10, 8, 6, 4, 5, 7, 9, 11, 4, 6, 8, 10, 12, 10, 8, 6, 4];
 /// Widest odd element per group.
-const WIDEST: [i32; 9] = [8, 6, 4, 3, 1, 2, 4, 6, 8];
+pub(crate) const WIDEST: [i32; 9] = [8, 6, 4, 3, 1, 2, 4, 6, 8];
 /// Checksum weights.
-const CHECKSUM_WEIGHT: [[i32; 8]; 4] = [
+pub(crate) const CHECKSUM_WEIGHT: [[i32; 8]; 4] = [
     [1, 3, 9, 27, 2, 6, 18, 54],
     [4, 12, 36, 29, 8, 24, 72, 58],
     [16, 48, 65, 37, 32, 17, 51, 74],
     [64, 34, 23, 69, 49, 68, 46, 59],
 ];
 /// Finder patterns (5 elements each, 9 patterns).
-const FINDER: [[i32; 5]; 9] = [
+pub(crate) const FINDER: [[i32; 5]; 9] = [
     [3, 8, 2, 1, 1],
     [3, 5, 5, 1, 1],
     [3, 3, 7, 1, 1],
@@ -65,26 +65,26 @@ const FINDER: [[i32; 5]; 9] = [
 // DataBar Limited (ISO/IEC 24724 Table 6, Table 7 and Annex C, via zint).
 
 /// Group start values for DataBar Limited characters.
-const LTD_G_SUM: [i32; 7] = [
+pub(crate) const LTD_G_SUM: [i32; 7] = [
     0, 183_064, 820_064, 1_000_776, 1_491_021, 1_979_845, 1_996_939,
 ];
 /// Divisor between odd and even subset values, per group.
-const LTD_T_EVEN: [i32; 7] = [28, 728, 6454, 203, 2408, 1, 16632];
+pub(crate) const LTD_T_EVEN: [i32; 7] = [28, 728, 6454, 203, 2408, 1, 16632];
 
 /// Modules in the odd subset (even is 26 - odd), per group.
-const LTD_MODULES: [i32; 7] = [17, 13, 9, 15, 11, 19, 7];
+pub(crate) const LTD_MODULES: [i32; 7] = [17, 13, 9, 15, 11, 19, 7];
 
 /// Widest odd element (widest even is 9 - this), per group.
-const LTD_WIDEST: [i32; 7] = [6, 5, 3, 5, 4, 8, 1];
+pub(crate) const LTD_WIDEST: [i32; 7] = [6, 5, 3, 5, 4, 8, 1];
 
 /// Checksum weights for the left and right characters.
-const LTD_CHECKSUM_WEIGHT: [[u8; 14]; 2] = [
+pub(crate) const LTD_CHECKSUM_WEIGHT: [[u8; 14]; 2] = [
     [1, 3, 9, 27, 81, 65, 17, 51, 64, 14, 42, 37, 22, 66],
     [20, 60, 2, 6, 18, 54, 73, 41, 34, 13, 39, 28, 84, 74],
 ];
 
 /// Finder patterns, selected by the checksum (mod 89).
-const LTD_FINDER: [[u8; 14]; 89] = [
+pub(crate) const LTD_FINDER: [[u8; 14]; 89] = [
     [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 3, 3, 1, 1],
     [1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 3, 2, 1, 1],
     [1, 1, 1, 1, 1, 1, 1, 1, 1, 3, 3, 1, 1, 1],
@@ -179,7 +179,7 @@ const LTD_FINDER: [[u8; 14]; 89] = [
 // ---- Element-width generation ----------------------------------------------
 
 #[inline]
-fn combins(n: i32, r: i32) -> i32 {
+pub(crate) fn combins(n: i32, r: i32) -> i32 {
     if !(0..18).contains(&n) || !(0..6).contains(&r) {
         return 0;
     }
@@ -698,7 +698,7 @@ impl BarcodeEncoder for DataBarLimited {
 // ---- Helpers ---------------------------------------------------------------
 
 /// GS1 mod-10 check digit over `digits` (weights 3,1,3,1,… from the right).
-fn gs1_check_digit(digits: &[u8]) -> u8 {
+pub(crate) fn gs1_check_digit(digits: &[u8]) -> u8 {
     let mut sum = 0u32;
     for (i, &d) in digits.iter().rev().enumerate() {
         sum += d as u32 * if i % 2 == 0 { 3 } else { 1 };

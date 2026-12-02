@@ -7,6 +7,7 @@
 #![forbid(unsafe_code)]
 
 pub mod databar;
+mod databar_decode;
 pub mod databar_expanded;
 pub mod element_string;
 pub mod gs1_128;

@@ -115,6 +115,17 @@ impl<'a> ByteOut<'a> {
         Ok(())
     }
 
+    pub(crate) fn extend(&mut self, bytes: &[u8]) -> Result<(), DecodeError> {
+        bytes.iter().try_for_each(|&b| self.push(b))
+    }
+
+    /// Drops trailing `byte`s written after position `start`.
+    pub(crate) fn trim_trailing(&mut self, start: usize, byte: u8) {
+        while self.len > start && self.buf[self.len - 1] == byte {
+            self.len -= 1;
+        }
+    }
+
     pub(crate) fn len(&self) -> usize {
         self.len
     }
