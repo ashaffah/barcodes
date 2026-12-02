@@ -9,6 +9,7 @@
 #![forbid(unsafe_code)]
 
 use crate::common::{errors::EncodeError, traits::BarcodeEncoder, types::Encoded};
+use crate::gs1::element_string::{self, AiSegment, GS, MAX_SEGMENTS, parse_parenthesized};
 
 // ---- Bounds ----------------------------------------------------------------
 
@@ -326,147 +327,243 @@ impl BarcodeEncoder for Aztec {
 
         // High-level: single Binary Shift run of the whole input (from UPPER).
         let mut bits = Bits::new();
-        bits.push_bits(31, 5)?; // B/S latch
-        let count = data.len();
-        if count <= 31 {
-            bits.push_bits(count as u32, 5)?;
-        } else {
-            bits.push_bits(0, 5)?;
-            bits.push_bits((count - 31) as u32, 11)?;
-        }
-        for &b in data {
-            bits.push_bits(b as u32, 8)?;
-        }
-
-        // Choose the smallest symbol that fits (compact 1-4, then full 1-12).
-        let ecc_bits = bits.len * 23 / 100 + 11; // ~23% ECC
-        let total_size_bits = bits.len + ecc_bits;
-
-        let mut compact = true;
-        let mut layers = 0;
-        let mut word_size = 0;
-        let mut total_bits_layer = 0;
-        let mut stuffed = Bits::new();
-        let mut found = false;
-        for i in 0..=(MAX_LAYERS_FULL + 3) {
-            compact = i <= 3;
-            layers = if compact { i + 1 } else { i };
-            if !compact && layers > MAX_LAYERS_FULL {
-                break;
-            }
-            total_bits_layer = total_bits_in_layer(layers, compact);
-            if total_size_bits > total_bits_layer {
-                continue;
-            }
-            if word_size != WORD_SIZE[layers] {
-                word_size = WORD_SIZE[layers];
-                stuffed = Bits::new();
-                stuff_bits(&bits, word_size, &mut stuffed)?;
-            }
-            let usable = total_bits_layer - (total_bits_layer % word_size);
-            if compact && stuffed.len > word_size * 64 {
-                continue;
-            }
-            if stuffed.len + ecc_bits <= usable {
-                found = true;
-                break;
-            }
-        }
-        if !found {
-            return Err(EncodeError::DataTooLong);
-        }
-
-        // Message bits (data + Reed-Solomon check words) and mode message.
-        let mut message = Bits::new();
-        generate_check_words(&stuffed, total_bits_layer, word_size, &mut message)?;
-        let message_words = stuffed.len / word_size;
-        let mut mode = Bits::new();
-        generate_mode_message(compact, layers, message_words, &mut mode)?;
-
-        // Allocate the symbol and the alignment map.
-        let base = (if compact { 11 } else { 14 }) + layers * 4;
-        let mut amap = [0usize; MAX_MATRIX];
-        let size;
-        if compact {
-            size = base;
-            for (i, slot) in amap.iter_mut().enumerate().take(base) {
-                *slot = i;
-            }
-        } else {
-            size = base + 1 + 2 * ((base / 2 - 1) / 15);
-            let orig_center = base / 2;
-            let center = size / 2;
-            for i in 0..orig_center {
-                let new_offset = i + i / 15;
-                amap[orig_center - i - 1] = center - new_offset - 1;
-                amap[orig_center + i] = center + new_offset + 1;
-            }
-        }
-
-        let cells = size * size;
-        if buf.len() < cells {
-            return Err(EncodeError::BufferTooSmall);
-        }
-        for slot in buf[..cells].iter_mut() {
-            *slot = false;
-        }
-        let mut m = Matrix { buf, size };
-
-        // Draw the data bits in the spiral.
-        let mut row_offset = 0;
-        for i in 0..layers {
-            let row_size = (layers - i) * 4 + if compact { 9 } else { 12 };
-            for j in 0..row_size {
-                let column_offset = j * 2;
-                for k in 0..2 {
-                    if message.bits[row_offset + column_offset + k] {
-                        m.set(amap[i * 2 + k], amap[i * 2 + j]);
-                    }
-                    if message.bits[row_offset + row_size * 2 + column_offset + k] {
-                        m.set(amap[i * 2 + j], amap[base - 1 - i * 2 - k]);
-                    }
-                    if message.bits[row_offset + row_size * 4 + column_offset + k] {
-                        m.set(amap[base - 1 - i * 2 - k], amap[base - 1 - i * 2 - j]);
-                    }
-                    if message.bits[row_offset + row_size * 6 + column_offset + k] {
-                        m.set(amap[base - 1 - i * 2 - j], amap[i * 2 + k]);
-                    }
-                }
-            }
-            row_offset += row_size * 8;
-        }
-
-        // Draw the mode message and bull's-eye / reference grid.
-        draw_mode_message(&mut m, compact, size, &mode);
-        if compact {
-            draw_bulls_eye(&mut m, size / 2, 5);
-        } else {
-            draw_bulls_eye(&mut m, size / 2, 7);
-            let mut i = 0;
-            let mut j = 0;
-            while i < base / 2 - 1 {
-                let mut k = (size / 2) & 1;
-                while k < size {
-                    m.set(size / 2 - j, k);
-                    m.set(size / 2 + j, k);
-                    m.set(k, size / 2 - j);
-                    m.set(k, size / 2 + j);
-                    k += 2;
-                }
-                i += 15;
-                j += 16;
-            }
-        }
-
-        Ok(Encoded::Matrix {
-            width: size,
-            height: size,
-        })
+        push_binary_shift(&mut bits, data)?;
+        encode_bits(&bits, buf)
     }
 
     fn symbology_name() -> &'static str {
         "Aztec Code"
     }
+}
+
+/// Appends a Binary Shift (B/S) run of `data` to `bits`. Encoding is in UPPER
+/// mode before and after the run.
+fn push_binary_shift(bits: &mut Bits, data: &[u8]) -> Result<(), EncodeError> {
+    bits.push_bits(31, 5)?; // B/S latch
+    let count = data.len();
+    if count <= 31 {
+        bits.push_bits(count as u32, 5)?;
+    } else {
+        bits.push_bits(0, 5)?;
+        bits.push_bits((count - 31) as u32, 11)?;
+    }
+    for &b in data {
+        bits.push_bits(b as u32, 8)?;
+    }
+    Ok(())
+}
+
+// ---- GS1 Aztec -------------------------------------------------------------
+
+/// Appends FNC1 from UPPER mode: P/S (punctuation shift, 0) then FLG(0)
+/// (punctuation code 0 with a 3-bit flag value 0), 13 zero bits in all.
+fn push_fnc1(bits: &mut Bits) -> Result<(), EncodeError> {
+    bits.push_bits(0, 5)?; // P/S
+    bits.push_bits(0, 5 + 3) // FLG(0)
+}
+
+/// GS1 Aztec Code encoder (Aztec Code carrying GS1 element strings).
+///
+/// The data starts with FNC1, written as FLG(0), and FLG(0) also follows
+/// every variable-length AI except the last, as Zint does. A reader reports
+/// such a symbol with the symbology identifier `]z1` and transmits separators
+/// as GS (`0x1D`), so the scanned text can be read back with
+/// [`parse_element_string`](crate::gs1::parse_element_string).
+///
+/// [`BarcodeEncoder::encode_into`] accepts parenthesized input such as
+/// `"(01)12345678901231(10)ABC123"`; [`Gs1Aztec::encode_segments_into`] takes
+/// segments directly. Each AI must be known, predefined-length AIs must have
+/// exactly their data length, and data must be printable ASCII.
+///
+/// # Example
+///
+/// ```rust
+/// use barcodes::common::traits::BarcodeEncoder;
+/// use barcodes::common::types::Encoded;
+/// use barcodes::twod::aztec::Gs1Aztec;
+///
+/// let mut buf = [false; 67 * 67];
+/// let Encoded::Matrix { width, .. } =
+///     Gs1Aztec::encode_into("(01)12345678901231(17)291031(10)ABC123", &mut buf).unwrap()
+/// else { unreachable!() };
+/// assert!(width >= 15);
+/// ```
+pub struct Gs1Aztec;
+
+impl Gs1Aztec {
+    /// Encodes `segments` into a GS1 Aztec Code symbol written to `buf`.
+    ///
+    /// # Errors
+    ///
+    /// - [`EncodeError::InvalidInput`] for an unknown AI, empty data, or
+    ///   predefined-length data of the wrong length.
+    /// - [`EncodeError::InvalidCharacter`] for data outside printable ASCII.
+    /// - [`EncodeError::DataTooLong`] if the data does not fit the largest
+    ///   supported symbol.
+    /// - [`EncodeError::BufferTooSmall`] if `buf` is smaller than the symbol.
+    pub fn encode_segments_into(
+        segments: &[AiSegment<'_>],
+        buf: &mut [bool],
+    ) -> Result<Encoded, EncodeError> {
+        // Every byte costs at least 8 bits, so a longer string cannot fit.
+        let mut text = [0u8; MAX_BITS / 8];
+        let text = element_string::encode_element_string(segments, &mut text)?;
+
+        let mut bits = Bits::new();
+        push_fnc1(&mut bits)?;
+        for (i, part) in text.split(|&b| b == GS).enumerate() {
+            if i > 0 {
+                push_fnc1(&mut bits)?;
+            }
+            push_binary_shift(&mut bits, part)?;
+        }
+        encode_bits(&bits, buf)
+    }
+}
+
+impl BarcodeEncoder for Gs1Aztec {
+    type Input = str;
+
+    fn encode_into(input: &str, buf: &mut [bool]) -> Result<Encoded, EncodeError> {
+        let mut segments = [AiSegment::default(); MAX_SEGMENTS];
+        let count = parse_parenthesized(input.trim(), &mut segments)?;
+        Self::encode_segments_into(&segments[..count], buf)
+    }
+
+    fn symbology_name() -> &'static str {
+        "GS1 Aztec Code"
+    }
+}
+
+// ---- Layout ----------------------------------------------------------------
+
+/// Lays out the high-level data `bits` in the smallest symbol that fits:
+/// bit stuffing, Reed-Solomon check words, mode message and drawing.
+fn encode_bits(bits: &Bits, buf: &mut [bool]) -> Result<Encoded, EncodeError> {
+    // Choose the smallest symbol that fits (compact 1-4, then full 1-12).
+    let ecc_bits = bits.len * 23 / 100 + 11; // ~23% ECC
+    let total_size_bits = bits.len + ecc_bits;
+
+    let mut compact = true;
+    let mut layers = 0;
+    let mut word_size = 0;
+    let mut total_bits_layer = 0;
+    let mut stuffed = Bits::new();
+    let mut found = false;
+    for i in 0..=(MAX_LAYERS_FULL + 3) {
+        compact = i <= 3;
+        layers = if compact { i + 1 } else { i };
+        if !compact && layers > MAX_LAYERS_FULL {
+            break;
+        }
+        total_bits_layer = total_bits_in_layer(layers, compact);
+        if total_size_bits > total_bits_layer {
+            continue;
+        }
+        if word_size != WORD_SIZE[layers] {
+            word_size = WORD_SIZE[layers];
+            stuffed = Bits::new();
+            stuff_bits(bits, word_size, &mut stuffed)?;
+        }
+        let usable = total_bits_layer - (total_bits_layer % word_size);
+        if compact && stuffed.len > word_size * 64 {
+            continue;
+        }
+        if stuffed.len + ecc_bits <= usable {
+            found = true;
+            break;
+        }
+    }
+    if !found {
+        return Err(EncodeError::DataTooLong);
+    }
+
+    // Message bits (data + Reed-Solomon check words) and mode message.
+    let mut message = Bits::new();
+    generate_check_words(&stuffed, total_bits_layer, word_size, &mut message)?;
+    let message_words = stuffed.len / word_size;
+    let mut mode = Bits::new();
+    generate_mode_message(compact, layers, message_words, &mut mode)?;
+
+    // Allocate the symbol and the alignment map.
+    let base = (if compact { 11 } else { 14 }) + layers * 4;
+    let mut amap = [0usize; MAX_MATRIX];
+    let size;
+    if compact {
+        size = base;
+        for (i, slot) in amap.iter_mut().enumerate().take(base) {
+            *slot = i;
+        }
+    } else {
+        size = base + 1 + 2 * ((base / 2 - 1) / 15);
+        let orig_center = base / 2;
+        let center = size / 2;
+        for i in 0..orig_center {
+            let new_offset = i + i / 15;
+            amap[orig_center - i - 1] = center - new_offset - 1;
+            amap[orig_center + i] = center + new_offset + 1;
+        }
+    }
+
+    let cells = size * size;
+    if buf.len() < cells {
+        return Err(EncodeError::BufferTooSmall);
+    }
+    for slot in buf[..cells].iter_mut() {
+        *slot = false;
+    }
+    let mut m = Matrix { buf, size };
+
+    // Draw the data bits in the spiral.
+    let mut row_offset = 0;
+    for i in 0..layers {
+        let row_size = (layers - i) * 4 + if compact { 9 } else { 12 };
+        for j in 0..row_size {
+            let column_offset = j * 2;
+            for k in 0..2 {
+                if message.bits[row_offset + column_offset + k] {
+                    m.set(amap[i * 2 + k], amap[i * 2 + j]);
+                }
+                if message.bits[row_offset + row_size * 2 + column_offset + k] {
+                    m.set(amap[i * 2 + j], amap[base - 1 - i * 2 - k]);
+                }
+                if message.bits[row_offset + row_size * 4 + column_offset + k] {
+                    m.set(amap[base - 1 - i * 2 - k], amap[base - 1 - i * 2 - j]);
+                }
+                if message.bits[row_offset + row_size * 6 + column_offset + k] {
+                    m.set(amap[base - 1 - i * 2 - j], amap[i * 2 + k]);
+                }
+            }
+        }
+        row_offset += row_size * 8;
+    }
+
+    // Draw the mode message and bull's-eye / reference grid.
+    draw_mode_message(&mut m, compact, size, &mode);
+    if compact {
+        draw_bulls_eye(&mut m, size / 2, 5);
+    } else {
+        draw_bulls_eye(&mut m, size / 2, 7);
+        let mut i = 0;
+        let mut j = 0;
+        while i < base / 2 - 1 {
+            let mut k = (size / 2) & 1;
+            while k < size {
+                m.set(size / 2 - j, k);
+                m.set(size / 2 + j, k);
+                m.set(k, size / 2 - j);
+                m.set(k, size / 2 + j);
+                k += 2;
+            }
+            i += 15;
+            j += 16;
+        }
+    }
+
+    Ok(Encoded::Matrix {
+        width: size,
+        height: size,
+    })
 }
 
 // ---- Tests -----------------------------------------------------------------
@@ -513,5 +610,52 @@ mod tests {
         let gf = field_for(8);
         assert_eq!(gf.mul(0, 5), 0);
         assert_eq!(gf.mul(1, 7), 7);
+    }
+
+    #[test]
+    fn test_gs1_high_level_bits() {
+        let mut bits = Bits::new();
+        push_fnc1(&mut bits).unwrap();
+        assert_eq!(bits.len, 13);
+        assert!(bits.bits[..13].iter().all(|&b| !b));
+    }
+
+    #[test]
+    fn test_gs1_parenthesized_matches_segments() {
+        let mut a = [false; MAX_CELLS];
+        let mut b = [false; MAX_CELLS];
+        let ra = Gs1Aztec::encode_into("(01)12345678901231(10)ABC(17)291031", &mut a).unwrap();
+        let segs = [
+            AiSegment {
+                ai: "01",
+                data: "12345678901231",
+            },
+            AiSegment {
+                ai: "10",
+                data: "ABC",
+            },
+            AiSegment {
+                ai: "17",
+                data: "291031",
+            },
+        ];
+        let rb = Gs1Aztec::encode_segments_into(&segs, &mut b).unwrap();
+        assert_eq!(ra, rb);
+        assert_eq!(a, b);
+    }
+
+    #[test]
+    fn test_gs1_errors() {
+        let mut buf = [false; MAX_CELLS];
+        assert!(Gs1Aztec::encode_into("", &mut buf).is_err());
+        assert_eq!(
+            Gs1Aztec::encode_into("(05)123", &mut buf),
+            Err(EncodeError::InvalidInput("unknown AI"))
+        );
+        assert_eq!(
+            Gs1Aztec::encode_into("(10)A\u{e9}", &mut buf),
+            Err(EncodeError::InvalidCharacter('\u{e9}'))
+        );
+        assert_eq!(Gs1Aztec::symbology_name(), "GS1 Aztec Code");
     }
 }

@@ -97,6 +97,7 @@ which streams into any `core::fmt::Write` sink.
 | GS1 DataBar Omnidirectional | `barcodes::gs1::databar`     | ✅     |
 | GS1 DataMatrix              | `barcodes::twod::datamatrix` | ✅     |
 | GS1 QR Code                 | `barcodes::twod::qrcode`     | ✅     |
+| GS1 Aztec Code              | `barcodes::twod::aztec`      | ✅     |
 | PDF417                      | `barcodes::twod::pdf417`     | ✅     |
 | Data Matrix (ECC 200)       | `barcodes::twod::datamatrix` | ✅     |
 | Aztec Code                  | `barcodes::twod::aztec`      | ✅     |
@@ -263,10 +264,11 @@ assert_eq!(out, raw);
 `parse_parenthesized` reads the `(01)...(10)...` form into the same `AiSegment`
 array.
 
-### GS1 DataMatrix and GS1 QR Code
+### GS1 DataMatrix, GS1 QR Code and GS1 Aztec Code
 
-`Gs1DataMatrix` and `Gs1QrCode` take parenthesized input like `Gs1_128`, or
-segments from `parse_element_string` through `encode_segments_into`:
+`Gs1DataMatrix`, `Gs1QrCode` and `Gs1Aztec` (in `barcodes::twod::aztec`) take
+parenthesized input like `Gs1_128`, or segments from `parse_element_string`
+through `encode_segments_into`:
 
 ```rust
 use barcodes::common::traits::BarcodeEncoder;
