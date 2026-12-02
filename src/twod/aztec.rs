@@ -28,7 +28,7 @@ const MAX_BINARY_SHIFT: usize = 2078;
 const MAX_CELLS: usize = MAX_MATRIX * MAX_MATRIX;
 
 /// Word size (bits per codeword) indexed by layer count.
-const WORD_SIZE: [usize; 33] = [
+pub(crate) const WORD_SIZE: [usize; 33] = [
     4, 6, 6, 8, 8, 8, 8, 8, 8, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 12, 12, 12,
     12, 12, 12, 12, 12, 12, 12,
 ];
@@ -156,7 +156,7 @@ impl Bits {
 
 // ---- Aztec geometry helpers ------------------------------------------------
 
-fn total_bits_in_layer(layers: usize, compact: bool) -> usize {
+pub(crate) fn total_bits_in_layer(layers: usize, compact: bool) -> usize {
     ((if compact { 88 } else { 112 }) + 16 * layers) * layers
 }
 

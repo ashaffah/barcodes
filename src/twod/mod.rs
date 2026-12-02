@@ -7,6 +7,7 @@
 #![forbid(unsafe_code)]
 
 pub mod aztec;
+mod aztec_decode;
 pub mod datamatrix;
 mod datamatrix_decode;
 pub mod pdf417;
