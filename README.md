@@ -83,7 +83,7 @@ which streams into any `core::fmt::Write` sink.
 
 | Symbology                   | Module                       | Status |
 | --------------------------- | ---------------------------- | ------ |
-| QR Code (Model 2)           | `barcodes::qrcode`           | ✅     |
+| QR Code (Model 2)           | `barcodes::twod::qrcode`     | ✅     |
 | EAN-13                      | `barcodes::ean_upc::ean13`   | ✅     |
 | EAN-8                       | `barcodes::ean_upc::ean8`    | ✅     |
 | UPC-A                       | `barcodes::ean_upc::upca`    | ✅     |
@@ -112,7 +112,7 @@ automatic version and mask):
 ```rust
 use barcodes::common::traits::BarcodeEncoder;
 use barcodes::common::types::Encoded;
-use barcodes::qrcode::QrCode;
+use barcodes::twod::qrcode::QrCode;
 
 let mut buf = [false; 177 * 177]; // fits the largest QR (version 40)
 let Encoded::Matrix { width, height } =
@@ -126,7 +126,7 @@ Use `encode_text` directly when you need to control the error-correction level,
 version range, or mask:
 
 ```rust
-use barcodes::qrcode::{QrCode, QrCodeEcc, Version, EncodeTextOptions};
+use barcodes::twod::qrcode::{QrCode, QrCodeEcc, Version, EncodeTextOptions};
 
 let mut outbuffer = vec![0u8; Version::MAX.buffer_len()];
 let mut tempbuffer = vec![0u8; Version::MAX.buffer_len()];
@@ -342,7 +342,7 @@ img.save("ean13.png").unwrap();
 For QR Code:
 
 ```rust
-use barcodes::qrcode::{QrCode, QrCodeEcc, Version, EncodeTextOptions};
+use barcodes::twod::qrcode::{QrCode, QrCodeEcc, Version, EncodeTextOptions};
 
 let mut outbuffer = vec![0u8; Version::MAX.buffer_len()];
 let mut tempbuffer = vec![0u8; Version::MAX.buffer_len()];
@@ -382,12 +382,14 @@ compile error.
 | Module              | Description                                      |
 | ------------------- | ------------------------------------------------ |
 | `barcodes::common`  | Shared traits, types, errors, and output helpers |
-| `barcodes::qrcode`  | QR Code Model 2 encoder                          |
 | `barcodes::ean_upc` | EAN-13, EAN-8, UPC-A, UPC-E                      |
 | `barcodes::linear`  | Code 128, Code 39, Code 93, Codabar, ITF         |
 | `barcodes::gs1`     | GS1-128, GS1 DataBar                             |
-| `barcodes::twod`    | PDF417, Data Matrix, Aztec Code                  |
+| `barcodes::twod`    | PDF417, Data Matrix, Aztec Code, QR Code         |
 | `barcodes::postal`  | USPS IMb, Royal Mail RM4SCC                      |
+
+`barcodes::qrcode` still works and points to the same module as
+`barcodes::twod::qrcode`.
 
 ## Contributing
 

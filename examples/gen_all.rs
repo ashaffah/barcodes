@@ -14,7 +14,7 @@ use barcodes::linear::{
     codabar::Codabar, code39::Code39, code93::Code93, code128::Code128, itf::Itf,
 };
 use barcodes::postal::{imb::Imb, rm4scc::Rm4scc};
-use barcodes::qrcode::{EncodeTextOptions, QrCode, QrCodeEcc, Version};
+use barcodes::twod::qrcode::{EncodeTextOptions, QrCode, QrCodeEcc, Version};
 use barcodes::twod::{aztec::Aztec, datamatrix::DataMatrix, pdf417::Pdf417};
 
 use image::{GrayImage, Luma};

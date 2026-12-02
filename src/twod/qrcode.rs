@@ -29,7 +29,7 @@ use crate::common::{errors::EncodeError, traits::BarcodeEncoder, types::Encoded}
 /// # Example
 ///
 /// ```rust
-/// use barcodes::qrcode::{QrCode, QrCodeEcc, Version, EncodeTextOptions};
+/// use barcodes::twod::qrcode::{QrCode, QrCodeEcc, Version, EncodeTextOptions};
 ///
 /// let mut outbuffer = vec![0u8; Version::MAX.buffer_len()];
 /// let mut tempbuffer = vec![0u8; Version::MAX.buffer_len()];
@@ -90,7 +90,7 @@ impl<'a> QrCode<'a> {
     /// # Example
     ///
     /// ```rust
-    /// use barcodes::qrcode::{QrCode, QrCodeEcc, Version, EncodeTextOptions};
+    /// use barcodes::twod::qrcode::{QrCode, QrCodeEcc, Version, EncodeTextOptions};
     ///
     /// let mut outbuffer = vec![0u8; Version::MAX.buffer_len()];
     /// let mut tempbuffer = vec![0u8; Version::MAX.buffer_len()];
@@ -397,7 +397,7 @@ impl<'a> QrCode<'a> {
     /// # Example
     ///
     /// ```rust
-    /// use barcodes::qrcode::{QrCode, QrCodeEcc, Version, EncodeTextOptions};
+    /// use barcodes::twod::qrcode::{QrCode, QrCodeEcc, Version, EncodeTextOptions};
     ///
     /// let mut outbuffer = vec![0u8; Version::MAX.buffer_len()];
     /// let mut tempbuffer = vec![0u8; Version::MAX.buffer_len()];
@@ -455,7 +455,7 @@ impl<'a> QrCode<'a> {
     /// # Example
     ///
     /// ```rust
-    /// use barcodes::qrcode::{QrCode, QrCodeEcc, Version, EncodeTextOptions};
+    /// use barcodes::twod::qrcode::{QrCode, QrCodeEcc, Version, EncodeTextOptions};
     ///
     /// let mut outbuffer = vec![0u8; Version::MAX.buffer_len()];
     /// let mut tempbuffer = vec![0u8; Version::MAX.buffer_len()];

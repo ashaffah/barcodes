@@ -16,11 +16,10 @@
 //! ## Modules
 //!
 //! - [`common`]  — shared traits, types, errors, and output helpers
-//! - [`qrcode`]  — QR Code Model 2 encoder
 //! - [`ean_upc`] — EAN-13, EAN-8, UPC-A, UPC-E encoders
 //! - [`linear`]  — Code 128, Code 39, Code 93, Codabar, ITF encoders
 //! - [`gs1`]     — GS1-128 and GS1 DataBar encoders
-//! - [`twod`]    — PDF417, Data Matrix, Aztec Code encoders
+//! - [`twod`]    — PDF417, Data Matrix, Aztec Code, QR Code encoders
 //! - [`postal`]  — USPS IMb and Royal Mail RM4SCC encoders
 #![forbid(unsafe_code)]
 #![no_std]
@@ -35,5 +34,8 @@ pub mod ean_upc;
 pub mod gs1;
 pub mod linear;
 pub mod postal;
-pub mod qrcode;
 pub mod twod;
+
+/// QR Code encoder. Same module as [`twod::qrcode`], kept at this path for
+/// code written against 0.2.4 and earlier.
+pub use twod::qrcode;
