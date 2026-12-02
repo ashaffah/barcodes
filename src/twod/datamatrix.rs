@@ -23,19 +23,19 @@ use crate::gs1::element_string::{self, AiSegment, GS, MAX_SEGMENTS, parse_parent
 
 /// One ECC 200 symbol size.
 #[derive(Clone, Copy)]
-struct Size {
-    rows: usize,
-    cols: usize,
+pub(crate) struct Size {
+    pub(crate) rows: usize,
+    pub(crate) cols: usize,
     /// Rows and columns of one region, finder and timing pattern included.
-    region_rows: usize,
-    region_cols: usize,
+    pub(crate) region_rows: usize,
+    pub(crate) region_cols: usize,
     /// Data codewords in the whole symbol.
-    data: usize,
+    pub(crate) data: usize,
     /// Data codewords per interleaved block (in 144×144 the last two blocks
     /// hold one fewer).
-    block_data: usize,
+    pub(crate) block_data: usize,
     /// Error correction codewords per block.
-    block_ec: usize,
+    pub(crate) block_ec: usize,
 }
 
 const fn size(
@@ -59,7 +59,7 @@ const fn size(
 }
 
 /// Square sizes, smallest first.
-const SQUARE: [Size; 24] = [
+pub(crate) const SQUARE: [Size; 24] = [
     size(10, 10, 10, 10, 3, 3, 5),
     size(12, 12, 12, 12, 5, 5, 7),
     size(14, 14, 14, 14, 8, 8, 10),
@@ -87,7 +87,7 @@ const SQUARE: [Size; 24] = [
 ];
 
 /// Rectangular sizes, smallest first.
-const RECTANGLE: [Size; 6] = [
+pub(crate) const RECTANGLE: [Size; 6] = [
     size(8, 18, 8, 18, 5, 5, 7),
     size(8, 32, 8, 16, 10, 10, 11),
     size(12, 26, 12, 26, 16, 16, 14),
@@ -97,13 +97,13 @@ const RECTANGLE: [Size; 6] = [
 ];
 
 /// Largest data codeword count (144×144).
-const MAX_DATA_CW: usize = 1558;
+pub(crate) const MAX_DATA_CW: usize = 1558;
 /// Largest error correction codeword count per block.
-const MAX_EC: usize = 68;
+pub(crate) const MAX_EC: usize = 68;
 /// Largest error correction codeword count per symbol (144×144: 10 × 62).
-const MAX_EC_TOTAL: usize = 620;
+pub(crate) const MAX_EC_TOTAL: usize = 620;
 /// Largest data codeword count per block (120×120).
-const MAX_BLOCK_DATA: usize = 175;
+pub(crate) const MAX_BLOCK_DATA: usize = 175;
 /// Largest mapping matrix (144×144: 6 regions of 22 data modules per side).
 const MAX_MAP_CELLS: usize = 132 * 132;
 /// Largest symbol module count (used to size test buffers).
@@ -205,7 +205,7 @@ fn rs_encode_dm(data: &[u8], ec_count: usize, out: &mut [u8]) {
 // ---- ASCII encoding --------------------------------------------------------
 
 /// Upper Shift: the next ASCII-mode codeword encodes a byte value + 128.
-const UPPER_SHIFT: u8 = 235;
+pub(crate) const UPPER_SHIFT: u8 = 235;
 
 /// Encode input bytes in Data Matrix ASCII mode into `out`, returning the count.
 ///
@@ -339,7 +339,7 @@ fn corner_d(a: &mut Mapper, nr: isize, nc: isize, p: usize) {
 /// Run the ECC 200 placement over an `nr` × `nc` mapping matrix, calling
 /// `sink(row, col, tag)` for every cell that carries a codeword bit or a fixed
 /// dark module. Cells never passed to `sink` are light.
-fn ecc200_placement(nr: usize, nc: usize, sink: &mut dyn FnMut(usize, usize, u16)) {
+pub(crate) fn ecc200_placement(nr: usize, nc: usize, sink: &mut dyn FnMut(usize, usize, u16)) {
     let mut mapper = Mapper {
         nc,
         visited: [0; MAX_MAP_CELLS.div_ceil(64)],
@@ -581,7 +581,7 @@ fn encode_codewords(
 
 /// FNC1 codeword: in first position it marks the symbol as GS1 DataMatrix,
 /// elsewhere it separates element strings.
-const FNC1: u8 = 232;
+pub(crate) const FNC1: u8 = 232;
 
 /// GS1 DataMatrix encoder (Data Matrix ECC 200 carrying GS1 element strings).
 ///
