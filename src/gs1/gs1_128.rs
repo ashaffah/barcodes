@@ -15,41 +15,9 @@
 //! ```
 #![forbid(unsafe_code)]
 
-use super::element_string::{AiSegment, MAX_SEGMENTS, parse_parenthesized};
+use super::element_string::{AiSegment, MAX_SEGMENTS, fixed_data_length, parse_parenthesized};
 use crate::common::{errors::EncodeError, traits::BarcodeEncoder, types::Encoded};
 use crate::linear::code128::{FNC1, MAX_SYMBOLS, START_B, STOP, compute_check, symbols_to_bars};
-
-// ---- AI definitions --------------------------------------------------------
-
-/// Returns `true` if the given AI has a fixed length (no FNC1 separator needed).
-///
-/// Based on GS1 General Specifications fixed-length AIs.
-fn is_fixed_length_ai(ai: &str) -> bool {
-    matches!(
-        ai,
-        "00" | "01"
-            | "02"
-            | "03"
-            | "04"
-            | "11"
-            | "12"
-            | "13"
-            | "14"
-            | "15"
-            | "16"
-            | "17"
-            | "18"
-            | "19"
-            | "20"
-            | "31"
-            | "32"
-            | "33"
-            | "34"
-            | "35"
-            | "36"
-            | "41"
-    )
-}
 
 // ---- Public encoder --------------------------------------------------------
 
@@ -128,7 +96,7 @@ fn build_barcode(segments: &[AiSegment], buf: &mut [bool]) -> Result<usize, Enco
         }
 
         // FNC1 separator after a variable-length AI (not after the last one).
-        if i + 1 < segments.len() && !is_fixed_length_ai(seg.ai) {
+        if i + 1 < segments.len() && fixed_data_length(seg.ai).is_none() {
             push!(FNC1);
         }
     }
@@ -215,10 +183,21 @@ mod tests {
     }
 
     #[test]
-    fn test_fixed_length_ai() {
-        assert!(is_fixed_length_ai("01"));
-        assert!(is_fixed_length_ai("02"));
-        assert!(!is_fixed_length_ai("10"));
-        assert!(!is_fixed_length_ai("21"));
+    fn test_no_fnc1_after_predefined_length_ai() {
+        // (3103) and (410) are predefined length by their first two digits,
+        // so no FNC1 follows them and both orders need the same symbol count.
+        assert_eq!(
+            encode_len("(3103)000123(17)291031"),
+            encode_len("(17)291031(3103)000123")
+        );
+        assert_eq!(
+            encode_len("(410)1234567890128(17)291031"),
+            encode_len("(17)291031(410)1234567890128")
+        );
+        // A variable-length AI that is not last adds one FNC1 (11 modules).
+        assert_eq!(
+            encode_len("(10)AB(17)291031"),
+            encode_len("(17)291031(10)AB") + 11
+        );
     }
 }
