@@ -1,7 +1,7 @@
 //! GS1 barcode encoders.
 //!
 //! - [`gs1_128`] — GS1-128 (Code 128 with Application Identifiers)
-//! - [`databar`] — GS1 DataBar Omnidirectional (GTIN encoding)
+//! - [`databar`] — GS1 DataBar Omnidirectional, Stacked, Stacked Omnidirectional, Limited
 //! - [`element_string`]: parsing and writing GS1 element strings (AI data)
 #![forbid(unsafe_code)]
 

@@ -81,30 +81,33 @@ which streams into any `core::fmt::Write` sink.
 
 ## Supported symbologies
 
-| Symbology                   | Module                       | Status |
-| --------------------------- | ---------------------------- | ------ |
-| QR Code (Model 2)           | `barcodes::twod::qrcode`     | ✅     |
-| EAN-13                      | `barcodes::ean_upc::ean13`   | ✅     |
-| EAN-8                       | `barcodes::ean_upc::ean8`    | ✅     |
-| UPC-A                       | `barcodes::ean_upc::upca`    | ✅     |
-| UPC-E                       | `barcodes::ean_upc::upce`    | ✅     |
-| EAN-2 and EAN-5 add-ons     | `barcodes::ean_upc::addon`   | ✅     |
-| Code 128 (A/B/C)            | `barcodes::linear::code128`  | ✅     |
-| Code 39                     | `barcodes::linear::code39`   | ✅     |
-| Code 93                     | `barcodes::linear::code93`   | ✅     |
-| Codabar (NW-7)              | `barcodes::linear::codabar`  | ✅     |
-| ITF (Interleaved 2 of 5)    | `barcodes::linear::itf`      | ✅     |
-| ITF-14                      | `barcodes::linear::itf`      | ✅     |
-| GS1-128                     | `barcodes::gs1::gs1_128`     | ✅     |
-| GS1 DataBar Omnidirectional | `barcodes::gs1::databar`     | ✅     |
-| GS1 DataMatrix              | `barcodes::twod::datamatrix` | ✅     |
-| GS1 QR Code                 | `barcodes::twod::qrcode`     | ✅     |
-| GS1 Aztec Code              | `barcodes::twod::aztec`      | ✅     |
-| PDF417                      | `barcodes::twod::pdf417`     | ✅     |
-| Data Matrix (ECC 200)       | `barcodes::twod::datamatrix` | ✅     |
-| Aztec Code                  | `barcodes::twod::aztec`      | ✅     |
-| USPS Intelligent Mail (IMb) | `barcodes::postal::imb`      | ✅     |
-| Royal Mail RM4SCC           | `barcodes::postal::rm4scc`   | ✅     |
+| Symbology                           | Module                            | Status |
+| ----------------------------------- | --------------------------------- | ------ |
+| QR Code (Model 2)                   | `barcodes::twod::qrcode`          | ✅     |
+| EAN-13                              | `barcodes::ean_upc::ean13`        | ✅     |
+| EAN-8                               | `barcodes::ean_upc::ean8`         | ✅     |
+| UPC-A                               | `barcodes::ean_upc::upca`         | ✅     |
+| UPC-E                               | `barcodes::ean_upc::upce`         | ✅     |
+| EAN-2 and EAN-5 add-ons             | `barcodes::ean_upc::addon`        | ✅     |
+| Code 128 (A/B/C)                    | `barcodes::linear::code128`       | ✅     |
+| Code 39                             | `barcodes::linear::code39`        | ✅     |
+| Code 93                             | `barcodes::linear::code93`        | ✅     |
+| Codabar (NW-7)                      | `barcodes::linear::codabar`       | ✅     |
+| ITF (Interleaved 2 of 5)            | `barcodes::linear::itf`           | ✅     |
+| ITF-14                              | `barcodes::linear::itf`           | ✅     |
+| GS1-128                             | `barcodes::gs1::gs1_128`          | ✅     |
+| GS1 DataBar Omnidirectional         | `barcodes::gs1::databar`          | ✅     |
+| GS1 DataBar Stacked                 | `barcodes::gs1::databar`          | ✅     |
+| GS1 DataBar Stacked Omnidirectional | `barcodes::gs1::databar`          | ✅     |
+| GS1 DataBar Limited                 | `barcodes::gs1::databar`          | ✅     |
+| GS1 DataMatrix                      | `barcodes::twod::datamatrix`      | ✅     |
+| GS1 QR Code                         | `barcodes::twod::qrcode`          | ✅     |
+| GS1 Aztec Code                      | `barcodes::twod::aztec`           | ✅     |
+| PDF417                              | `barcodes::twod::pdf417`          | ✅     |
+| Data Matrix (ECC 200)               | `barcodes::twod::datamatrix`      | ✅     |
+| Aztec Code                          | `barcodes::twod::aztec`           | ✅     |
+| USPS Intelligent Mail (IMb)         | `barcodes::postal::imb`           | ✅     |
+| Royal Mail RM4SCC                   | `barcodes::postal::rm4scc`        | ✅     |
 
 ## Usage
 
@@ -352,6 +355,22 @@ let svg = output.to_svg_string();
 println!("{svg}");
 ```
 
+### GS1 DataBar Stacked, Stacked Omnidirectional and Limited
+
+The same GTIN input as `DataBar`. Stacked and Stacked Omnidirectional return a
+matrix with the rows and separator rows at their specified heights. Limited
+needs indicator digit 0 or 1:
+
+```rust
+use barcodes::common::traits::BarcodeEncoder;
+use barcodes::gs1::databar::{DataBarLimited, DataBarStacked, DataBarStackedOmni};
+
+let stacked = DataBarStacked::encode("0950110153001").unwrap().to_svg_string();
+let omni = DataBarStackedOmni::encode("0950110153001").unwrap().to_svg_string();
+let limited = DataBarLimited::encode("1501234567890").unwrap().to_svg_string();
+println!("{stacked}\n{omni}\n{limited}");
+```
+
 ### PDF417
 
 ```rust
@@ -466,7 +485,7 @@ compile error.
 | `barcodes::common`  | Shared traits, types, errors, and output helpers |
 | `barcodes::ean_upc` | EAN-13, EAN-8, UPC-A, UPC-E, EAN-2/EAN-5 add-ons |
 | `barcodes::linear`  | Code 128, Code 39, Code 93, Codabar, ITF, ITF-14 |
-| `barcodes::gs1`     | GS1-128, GS1 DataBar, GS1 element strings        |
+| `barcodes::gs1`     | GS1-128, GS1 DataBar family, element strings     |
 | `barcodes::twod`    | PDF417, Data Matrix, Aztec Code, QR Code         |
 | `barcodes::postal`  | USPS IMb, Royal Mail RM4SCC                      |
 
