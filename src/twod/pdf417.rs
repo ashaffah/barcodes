@@ -1,9 +1,11 @@
 //! PDF417 barcode encoder.
 //!
 //! PDF417 is a stacked 2D barcode used for ID cards, boarding passes, and
-//! shipping labels.  This encoder uses byte compaction (universal — any input),
-//! Reed-Solomon error correction over GF(929), and the standard ISO/IEC 15438
-//! low-level codeword patterns, so the output decodes on conforming readers.
+//! shipping labels.  This encoder chooses text, numeric and byte compaction
+//! per run of input, as ZXing's automatic mode does, then adds Reed-Solomon
+//! error correction over GF(929) and the standard ISO/IEC 15438 low-level
+//! codeword patterns, so the output decodes on conforming readers. Input is
+//! taken as bytes (UTF-8 for text) without an ECI.
 #![forbid(unsafe_code)]
 
 use crate::common::{
@@ -86,44 +88,305 @@ fn generate_ec(data: &[u16], level: usize, out: &mut [u16]) {
     }
 }
 
-// ---- Byte compaction -------------------------------------------------------
+// ---- High-level encoding (ISO/IEC 15438 5.4, after ZXing) ----------------
 
-/// Encode `data` with byte compaction into `cw` starting at `n`; returns the
-/// new count (or `DataTooLong` on overflow).
-fn byte_compaction(data: &[u8], cw: &mut [u16], mut n: usize) -> Result<usize, EncodeError> {
-    let len = data.len();
-    let put = |cw: &mut [u16], n: &mut usize, v: u16| -> Result<(), EncodeError> {
-        *cw.get_mut(*n).ok_or(EncodeError::DataTooLong)? = v;
-        *n += 1;
+const LATCH_TEXT: u16 = 900;
+const LATCH_BYTE_PADDED: u16 = 901;
+const LATCH_NUMERIC: u16 = 902;
+const SHIFT_BYTE: u16 = 913;
+const LATCH_BYTE: u16 = 924;
+
+/// Text compaction mixed submode, by value (0 marks an unused value).
+const MIXED: [u8; 30] = [
+    b'0', b'1', b'2', b'3', b'4', b'5', b'6', b'7', b'8', b'9', b'&', b'\r', b'\t', b',', b':',
+    b'#', b'-', b'.', b'$', b'/', b'+', b'%', b'*', b'=', b'^', 0, b' ', 0, 0, 0,
+];
+/// Text compaction punctuation submode, by value (0 marks an unused value).
+const PUNCTUATION: [u8; 30] = [
+    b';', b'<', b'>', b'@', b'[', b'\\', b']', b'_', b'`', b'~', b'!', b'\r', b'\t', b',', b':',
+    b'\n', b'-', b'.', b'$', b'/', b'"', b'|', b'*', b'(', b')', b'?', b'{', b'}', b'\'', 0,
+];
+
+/// Text compaction values that switch submode.
+const PS: u16 = 29; // punctuation shift (alpha, lower, mixed) or alpha latch (punctuation)
+const ML: u16 = 28; // mixed latch (alpha, lower) or alpha latch (mixed)
+const LL: u16 = 27; // lower latch (alpha, mixed) or alpha shift (lower)
+const PL: u16 = 25; // punctuation latch (mixed)
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Submode {
+    Alpha,
+    Lower,
+    Mixed,
+    Punctuation,
+}
+
+fn value_in(table: &[u8; 30], b: u8) -> Option<u16> {
+    (b != 0)
+        .then(|| table.iter().position(|&x| x == b))
+        .flatten()
+        .map(|v| v as u16)
+}
+
+fn is_upper(b: u8) -> bool {
+    b == b' ' || b.is_ascii_uppercase()
+}
+
+fn is_lower(b: u8) -> bool {
+    b == b' ' || b.is_ascii_lowercase()
+}
+
+fn is_text(b: u8) -> bool {
+    matches!(b, b'\t' | b'\n' | b'\r' | 32..=126)
+}
+
+/// Codeword output with overflow reported as [`EncodeError::DataTooLong`].
+struct Out<'a> {
+    cw: &'a mut [u16],
+    n: usize,
+}
+
+impl Out<'_> {
+    fn push(&mut self, v: u16) -> Result<(), EncodeError> {
+        *self.cw.get_mut(self.n).ok_or(EncodeError::DataTooLong)? = v;
+        self.n += 1;
         Ok(())
-    };
-
-    // Latch to byte compaction: 924 when a multiple of 6, else 901.
-    put(cw, &mut n, if len.is_multiple_of(6) { 924 } else { 901 })?;
-
-    // Full 6-byte groups → 5 base-900 codewords.
-    let mut i = 0;
-    while i + 6 <= len {
-        let mut t: u64 = 0;
-        for j in 0..6 {
-            t = (t << 8) | data[i + j] as u64;
-        }
-        let mut tmp = [0u16; 5];
-        for k in (0..5).rev() {
-            tmp[k] = (t % 900) as u16;
-            t /= 900;
-        }
-        for &v in &tmp {
-            put(cw, &mut n, v)?;
-        }
-        i += 6;
     }
-    // Remaining < 6 bytes → literal codewords.
-    while i < len {
-        put(cw, &mut n, data[i] as u16)?;
+}
+
+/// Text compaction of `data` (all text bytes) from `submode`; returns the
+/// submode at the end. Two values are packed per codeword.
+fn encode_text(data: &[u8], mut submode: Submode, out: &mut Out) -> Result<Submode, EncodeError> {
+    let mut half: Option<u16> = None;
+    let mut put = |v: u16, out: &mut Out| -> Result<(), EncodeError> {
+        match half.take() {
+            Some(h) => out.push(h * 30 + v),
+            None => {
+                half = Some(v);
+                Ok(())
+            }
+        }
+    };
+    let mut i = 0;
+    while i < data.len() {
+        let b = data[i];
+        let space_value = |b: u8, base: u8| if b == b' ' { 26 } else { (b - base) as u16 };
+        match submode {
+            Submode::Alpha => {
+                if is_upper(b) {
+                    put(space_value(b, b'A'), out)?;
+                } else if is_lower(b) {
+                    put(LL, out)?;
+                    submode = Submode::Lower;
+                    continue;
+                } else if value_in(&MIXED, b).is_some() {
+                    put(ML, out)?;
+                    submode = Submode::Mixed;
+                    continue;
+                } else {
+                    put(PS, out)?;
+                    put(value_in(&PUNCTUATION, b).unwrap_or(0), out)?;
+                }
+            }
+            Submode::Lower => {
+                if is_lower(b) {
+                    put(space_value(b, b'a'), out)?;
+                } else if is_upper(b) {
+                    // Alpha shift for one character.
+                    put(LL, out)?;
+                    put((b - b'A') as u16, out)?;
+                } else if value_in(&MIXED, b).is_some() {
+                    put(ML, out)?;
+                    submode = Submode::Mixed;
+                    continue;
+                } else {
+                    put(PS, out)?;
+                    put(value_in(&PUNCTUATION, b).unwrap_or(0), out)?;
+                }
+            }
+            Submode::Mixed => {
+                if let Some(v) = value_in(&MIXED, b) {
+                    put(v, out)?;
+                } else if is_upper(b) {
+                    put(ML, out)?; // alpha latch
+                    submode = Submode::Alpha;
+                    continue;
+                } else if is_lower(b) {
+                    put(LL, out)?;
+                    submode = Submode::Lower;
+                    continue;
+                } else if i + 1 < data.len() && value_in(&PUNCTUATION, data[i + 1]).is_some() {
+                    put(PL, out)?;
+                    submode = Submode::Punctuation;
+                    continue;
+                } else {
+                    put(PS, out)?;
+                    put(value_in(&PUNCTUATION, b).unwrap_or(0), out)?;
+                }
+            }
+            Submode::Punctuation => {
+                if let Some(v) = value_in(&PUNCTUATION, b) {
+                    put(v, out)?;
+                } else {
+                    put(PS, out)?; // alpha latch
+                    submode = Submode::Alpha;
+                    continue;
+                }
+            }
+        }
         i += 1;
     }
-    Ok(n)
+    if let Some(h) = half {
+        out.push(h * 30 + PS)?;
+    }
+    Ok(submode)
+}
+
+/// Numeric compaction: each group of up to 44 digits, prefixed with 1, is
+/// written in base 900.
+fn encode_numeric(digits: &[u8], out: &mut Out) -> Result<(), EncodeError> {
+    for group in digits.chunks(44) {
+        // Decimal digits of "1" + group, divided by 900 repeatedly.
+        let mut num = [0u8; 45];
+        num[0] = 1;
+        for (d, &b) in num[1..].iter_mut().zip(group) {
+            *d = b - b'0';
+        }
+        let num = &mut num[..group.len() + 1];
+        let mut rev = [0u16; 16];
+        let mut k = 0;
+        while num.iter().any(|&d| d != 0) {
+            let mut rem = 0u32;
+            for d in num.iter_mut() {
+                let cur = rem * 10 + *d as u32;
+                *d = (cur / 900) as u8;
+                rem = cur % 900;
+            }
+            rev[k] = rem as u16;
+            k += 1;
+        }
+        for &v in rev[..k].iter().rev() {
+            out.push(v)?;
+        }
+    }
+    Ok(())
+}
+
+/// Byte compaction of `bytes`. From text mode a single byte uses Shift to
+/// Byte; otherwise 924 latches for a multiple of 6 bytes and 901 for others.
+fn encode_binary(bytes: &[u8], from_text: bool, out: &mut Out) -> Result<(), EncodeError> {
+    if bytes.len() == 1 && from_text {
+        out.push(SHIFT_BYTE)?;
+    } else {
+        out.push(if bytes.len().is_multiple_of(6) {
+            LATCH_BYTE
+        } else {
+            LATCH_BYTE_PADDED
+        })?;
+    }
+    let (groups, rest) = bytes.as_chunks::<6>();
+    for g in groups {
+        let mut t = g.iter().fold(0u64, |t, &b| (t << 8) | b as u64);
+        let mut five = [0u16; 5];
+        for v in five.iter_mut().rev() {
+            *v = (t % 900) as u16;
+            t /= 900;
+        }
+        for v in five {
+            out.push(v)?;
+        }
+    }
+    for &b in rest {
+        out.push(b as u16)?;
+    }
+    Ok(())
+}
+
+fn digit_run(data: &[u8], from: usize) -> usize {
+    data[from..]
+        .iter()
+        .take_while(|b| b.is_ascii_digit())
+        .count()
+}
+
+/// Text bytes from `from` up to the next run of 13 digits or non-text byte.
+fn text_run(data: &[u8], from: usize) -> usize {
+    let mut i = from;
+    while i < data.len() {
+        let digits = digit_run(data, i).min(13);
+        if digits >= 13 {
+            return i - from;
+        }
+        if digits > 0 {
+            i += digits;
+            continue;
+        }
+        if !is_text(data[i]) {
+            break;
+        }
+        i += 1;
+    }
+    i - from
+}
+
+/// Bytes from `from` up to the next run of 13 digits.
+fn binary_run(data: &[u8], from: usize) -> usize {
+    let mut i = from;
+    while i < data.len() {
+        if digit_run(data, i) >= 13 {
+            break;
+        }
+        i += 1;
+    }
+    i - from
+}
+
+/// Encodes `data` into data codewords, choosing numeric compaction for runs
+/// of 13 digits or more, text compaction for runs of 5 text bytes or more,
+/// and byte compaction otherwise (ZXing's automatic mode). The symbol starts
+/// in text compaction, alpha submode.
+fn high_level(data: &[u8], out: &mut Out) -> Result<(), EncodeError> {
+    #[derive(PartialEq)]
+    enum Mode {
+        Text,
+        Byte,
+        Numeric,
+    }
+    let mut mode = Mode::Text;
+    let mut submode = Submode::Alpha;
+    let mut p = 0;
+    while p < data.len() {
+        let n = digit_run(data, p);
+        if n >= 13 {
+            out.push(LATCH_NUMERIC)?;
+            mode = Mode::Numeric;
+            submode = Submode::Alpha;
+            encode_numeric(&data[p..p + n], out)?;
+            p += n;
+            continue;
+        }
+        let t = text_run(data, p);
+        if t >= 5 || n == data.len() {
+            if mode != Mode::Text {
+                out.push(LATCH_TEXT)?;
+                mode = Mode::Text;
+                submode = Submode::Alpha;
+            }
+            submode = encode_text(&data[p..p + t], submode, out)?;
+            p += t;
+            continue;
+        }
+        let b = binary_run(data, p).max(1);
+        if b == 1 && mode == Mode::Text {
+            encode_binary(&data[p..p + 1], true, out)?;
+        } else {
+            encode_binary(&data[p..p + b], false, out)?;
+            mode = Mode::Byte;
+            submode = Submode::Alpha;
+        }
+        p += b;
+    }
+    Ok(())
 }
 
 // ---- Symbol geometry -------------------------------------------------------
@@ -188,7 +451,8 @@ fn row_width(cols: usize) -> usize {
 
 // ---- Public encoder --------------------------------------------------------
 
-/// PDF417 barcode encoder (byte compaction, EC level auto-selected).
+/// PDF417 barcode encoder (automatic text, numeric and byte compaction, EC
+/// level auto-selected).
 ///
 /// # Example
 ///
@@ -212,9 +476,11 @@ impl BarcodeEncoder for Pdf417 {
             return Err(EncodeError::InvalidInput("PDF417 input must not be empty"));
         }
 
-        // Codewords: [0] = length descriptor, [1..] = byte-compacted payload.
+        // Codewords: [0] = length descriptor, [1..] = compacted payload.
         let mut cw = [0u16; MAX_CW];
-        let payload_end = byte_compaction(input.as_bytes(), &mut cw, 1)?;
+        let mut out = Out { cw: &mut cw, n: 1 };
+        high_level(input.as_bytes(), &mut out)?;
+        let payload_end = out.n;
 
         let level = recommended_level(payload_end);
         let ec = 1usize << (level + 1);
@@ -314,6 +580,68 @@ mod tests {
         let mut ec = [0u16; MAX_EC];
         generate_ec(&[5, 453, 178, 121, 239], 2, &mut ec);
         assert!(ec[..8].iter().all(|&v| (v as u32) < PRIME));
+    }
+
+    fn codewords(data: &[u8], out: &mut [u16; MAX_CW]) -> usize {
+        let mut o = Out { cw: out, n: 0 };
+        high_level(data, &mut o).unwrap();
+        o.n
+    }
+
+    #[test]
+    fn test_text_compaction_values() {
+        let mut cw = [0u16; MAX_CW];
+        // Alpha: A=0, B=1 -> 0*30+1; C=2 padded with PS -> 2*30+29.
+        let n = codewords(b"ABCDE", &mut cw);
+        assert_eq!(&cw[..n], &[1, 2 * 30 + 3, 4 * 30 + 29]);
+        // Lower latch (27) then a=0; b=1, c=2; d=3, e=4.
+        let n = codewords(b"abcde", &mut cw);
+        assert_eq!(&cw[..n], &[27 * 30, 30 + 2, 3 * 30 + 4]);
+        // A, mixed latch (28); 1, 2; 3, 4 (mixed values are the digits).
+        let n = codewords(b"A1234", &mut cw);
+        assert_eq!(&cw[..n], &[28, 30 + 2, 3 * 30 + 4]);
+    }
+
+    #[test]
+    fn test_numeric_compaction_values() {
+        // "1" + digits in base 900 (values computed independently).
+        let mut cw = [0u16; MAX_CW];
+        let n = codewords(b"000213298174000", &mut cw);
+        assert_eq!(&cw[..n], &[902, 1, 624, 434, 632, 282, 200]);
+        // Groups of 44 digits: 47 digits give a 44-digit group and "123".
+        let mut digits = [b'9'; 47];
+        digits[44..].copy_from_slice(b"123");
+        let n = codewords(&digits, &mut cw);
+        assert_eq!(cw[0], 902);
+        assert_eq!(&cw[n - 2..n], &[1, 223]);
+    }
+
+    #[test]
+    fn test_byte_compaction() {
+        let mut cw = [0u16; MAX_CW];
+        // One non-text byte after text: Shift to Byte (913).
+        let n = codewords(b"ABCDE\x7f", &mut cw);
+        assert_eq!(&cw[3..n], &[913, 0x7F]);
+        // A two-byte run (UTF-8 for é): latch 901 and the bytes.
+        let n = codewords("ABCDE\u{e9}".as_bytes(), &mut cw);
+        assert_eq!(&cw[3..n], &[901, 0xC3, 0xA9]);
+        // Six bytes: latch 924 and five base-900 codewords.
+        let n = codewords(&[0xFF; 6], &mut cw);
+        assert_eq!(cw[0], 924);
+        assert_eq!(n, 6);
+    }
+
+    #[test]
+    fn test_capacity() {
+        let mut buf = [false; 1 << 18];
+        // About 2.9 digits per codeword in numeric compaction.
+        let digits = [b'7'; 2000];
+        assert!(Pdf417::encode_into(core::str::from_utf8(&digits).unwrap(), &mut buf).is_ok());
+        let digits = [b'7'; 3000];
+        assert_eq!(
+            Pdf417::encode_into(core::str::from_utf8(&digits).unwrap(), &mut buf),
+            Err(EncodeError::DataTooLong)
+        );
     }
 
     #[cfg(feature = "alloc")]
