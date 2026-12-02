@@ -18,7 +18,7 @@ Zero external dependencies, pure `no_std`, and **zero heap allocation** by defau
   `to_svg_string()`)
 - Optional image output (PNG, GIF, WebP) via `image` feature
 - Supports 16+ barcode symbologies: linear, 2D, and postal
-- Decoders for every supported symbology, reading module grids back to data
+- Decoders for every supported symbology, from module grids or grayscale images
 
 ## Installation
 
@@ -86,7 +86,7 @@ Every encoder type also implements
 [`BarcodeDecoder`](https://docs.rs/barcodes/latest/barcodes/common/decode/trait.BarcodeDecoder.html).
 It reads a symbol back from its modules, in the layout `encode_into` writes,
 and writes the data into a caller-provided byte buffer. Decoders do not
-allocate either. They take module grids, not camera images.
+allocate either.
 
 ```rust
 use barcodes::common::decode::BarcodeDecoder;
@@ -107,6 +107,25 @@ The result carries the AIM symbology identifier (ISO/IEC 15424), such as
 separator, so it can be passed to `gs1::parse_element_string`. QR Code, Data
 Matrix, Aztec Code and PDF417 correct damaged codewords with Reed-Solomon.
 Data after an ECI is returned as raw bytes, without character set conversion.
+
+Every type also implements
+[`ImageDecoder`](https://docs.rs/barcodes/latest/barcodes/common/decode/trait.ImageDecoder.html),
+which reads the symbol from an 8-bit grayscale image:
+
+```rust
+use barcodes::common::decode::{ImageDecoder, ImageView};
+use barcodes::ean_upc::ean13::Ean13;
+
+// `pixels`: one byte per pixel, row by row (for example `to_luma8()` of the
+// `image` crate).
+let image = ImageView::new(&pixels, width, height).unwrap();
+let mut out = [0u8; 64];
+let decoded = Ean13::decode_image(&image, &mut out).unwrap();
+```
+
+The image must hold one upright symbol, dark on light, such as a rendered
+symbol or a straight scan of one. Rotated or perspective-distorted symbols in
+camera photos are not found yet.
 
 ## Supported symbologies
 
