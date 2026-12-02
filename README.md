@@ -93,6 +93,7 @@ which streams into any `core::fmt::Write` sink.
 | Code 93                     | `barcodes::linear::code93`   | ✅     |
 | Codabar (NW-7)              | `barcodes::linear::codabar`  | ✅     |
 | ITF (Interleaved 2 of 5)    | `barcodes::linear::itf`      | ✅     |
+| ITF-14                      | `barcodes::linear::itf`      | ✅     |
 | GS1-128                     | `barcodes::gs1::gs1_128`     | ✅     |
 | GS1 DataBar Omnidirectional | `barcodes::gs1::databar`     | ✅     |
 | GS1 DataMatrix              | `barcodes::twod::datamatrix` | ✅     |
@@ -310,6 +311,20 @@ let svg = output.to_svg_string();
 println!("{svg}");
 ```
 
+### ITF-14
+
+13 digits (the check digit is computed) or 14 digits (verified). The result is a
+matrix that already contains the bearer bar box and quiet zones:
+
+```rust
+use barcodes::common::traits::BarcodeEncoder;
+use barcodes::linear::itf::Itf14;
+
+let output = Itf14::encode("1234567890123").unwrap();
+let svg = output.to_svg_string();
+println!("{svg}");
+```
+
 ### GS1 DataBar Omnidirectional
 
 ```rust
@@ -434,7 +449,7 @@ compile error.
 | ------------------- | ------------------------------------------------ |
 | `barcodes::common`  | Shared traits, types, errors, and output helpers |
 | `barcodes::ean_upc` | EAN-13, EAN-8, UPC-A, UPC-E                      |
-| `barcodes::linear`  | Code 128, Code 39, Code 93, Codabar, ITF         |
+| `barcodes::linear`  | Code 128, Code 39, Code 93, Codabar, ITF, ITF-14 |
 | `barcodes::gs1`     | GS1-128, GS1 DataBar, GS1 element strings        |
 | `barcodes::twod`    | PDF417, Data Matrix, Aztec Code, QR Code         |
 | `barcodes::postal`  | USPS IMb, Royal Mail RM4SCC                      |

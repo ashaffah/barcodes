@@ -17,7 +17,7 @@
 //!
 //! - [`common`]  — shared traits, types, errors, and output helpers
 //! - [`ean_upc`] — EAN-13, EAN-8, UPC-A, UPC-E encoders
-//! - [`linear`]  — Code 128, Code 39, Code 93, Codabar, ITF encoders
+//! - [`linear`]  — Code 128, Code 39, Code 93, Codabar, ITF, ITF-14 encoders
 //! - [`gs1`]     — GS1-128 and GS1 DataBar encoders, GS1 element strings
 //! - [`twod`]    — PDF417, Data Matrix, Aztec Code, QR Code encoders
 //! - [`postal`]  — USPS IMb and Royal Mail RM4SCC encoders
