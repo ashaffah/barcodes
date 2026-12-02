@@ -17,7 +17,7 @@ Zero external dependencies, pure `no_std`, and **zero heap allocation** by defau
 - Optional `alloc` feature for owned-output convenience (`encode()` +
   `to_svg_string()`)
 - Optional image output (PNG, GIF, WebP) via `image` feature
-- Supports 16+ barcode symbologies: linear, 2D, and postal
+- Supports 25+ barcode symbologies and GS1 variants: linear, 2D, and postal
 - Decoders for every supported symbology, from module grids or grayscale images
 
 ## Installation
@@ -28,21 +28,21 @@ Add `barcodes` to your `Cargo.toml`.
 
 ```toml
 [dependencies]
-barcodes = "0.2"
+barcodes = "0.3"
 ```
 
 **With owned output + SVG string convenience (`alloc`):**
 
 ```toml
 [dependencies]
-barcodes = { version = "0.2", features = ["alloc"] }
+barcodes = { version = "0.3", features = ["alloc"] }
 ```
 
 **With image output (PNG/GIF/WebP — implies `std`):**
 
 ```toml
 [dependencies]
-barcodes = { version = "0.2", features = ["image"] }
+barcodes = { version = "0.3", features = ["image"] }
 ```
 
 ## Zero-allocation core
@@ -365,6 +365,10 @@ println!("{svg}");
 
 ### UPC-E
 
+Input is 6 digits (number system 0), 7 digits (number system 0 or 1 and the
+6 digits) or 8 digits (with the check digit, which is verified). The 6 digits
+must be the zero-suppressed form of a UPC-A number.
+
 ```rust
 use barcodes::common::traits::BarcodeEncoder;
 use barcodes::ean_upc::upce::UpcE;
@@ -468,6 +472,18 @@ let svg = output.to_svg_string();
 println!("{svg}");
 ```
 
+Sizes go up to 144×144. Square symbols are the default; pass a `Shape` to allow
+rectangular ones:
+
+```rust
+use barcodes::common::types::Encoded;
+use barcodes::twod::datamatrix::{DataMatrix, Shape};
+
+let mut buf = [false; 16 * 48];
+let r = DataMatrix::encode_into_with_shape("Hello DM", Shape::Rectangle, &mut buf).unwrap();
+assert_eq!(r, Encoded::Matrix { width: 32, height: 8 });
+```
+
 ### Aztec Code
 
 ```rust
@@ -503,7 +519,9 @@ println!("{svg}");
 
 ## Image Output
 
-Enable the `image` feature to generate raster images (PNG, GIF, WebP).
+Enable the `image` feature to generate raster images (PNG, GIF, WebP). Linear
+symbols get an 11-module quiet zone on every side and matrix symbols a
+4-module one, the same as the SVG output.
 
 ```rust
 // Requires `image` feature enabled
