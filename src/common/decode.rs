@@ -126,6 +126,29 @@ impl<'a> ByteOut<'a> {
         }
     }
 
+    /// In the bytes written after `start`, replaces `%%` with `%` and a single
+    /// `%` with `fnc1` (QR Code alphanumeric mode in GS1 or FNC1 mode).
+    pub(crate) fn replace_percent_with_fnc1(&mut self, start: usize, fnc1: u8) {
+        let (mut r, mut w) = (start, start);
+        while r < self.len {
+            let b = self.buf[r];
+            if b == b'%' {
+                if r + 1 < self.len && self.buf[r + 1] == b'%' {
+                    self.buf[w] = b'%';
+                    r += 2;
+                } else {
+                    self.buf[w] = fnc1;
+                    r += 1;
+                }
+            } else {
+                self.buf[w] = b;
+                r += 1;
+            }
+            w += 1;
+        }
+        self.len = w;
+    }
+
     pub(crate) fn len(&self) -> usize {
         self.len
     }

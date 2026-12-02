@@ -631,7 +631,7 @@ impl<'a> QrCode<'a> {
 
     // Creates a QR Code grid with light modules for the given
     // version's size, then marks every function module as dark.
-    fn function_modules_marked(outbuffer: &'a mut [u8], ver: Version) -> Self {
+    pub(crate) fn function_modules_marked(outbuffer: &'a mut [u8], ver: Version) -> Self {
         assert_eq!(outbuffer.len(), ver.buffer_len());
         let parts: (&mut u8, &mut [u8]) = outbuffer.split_first_mut().unwrap();
         let mut result = Self {
@@ -973,7 +973,7 @@ impl<'a> QrCode<'a> {
     // Returns the number of data bits that can be stored in a QR Code of the given version number, after
     // all function modules are excluded. This includes remainder bits, so it might not be a multiple of 8.
     // The result is in the range [208, 29648]. This could be implemented as a 40-entry lookup table.
-    fn get_num_raw_data_modules(ver: Version) -> usize {
+    pub(crate) fn get_num_raw_data_modules(ver: Version) -> usize {
         let ver = usize::from(ver.value());
         let mut result: usize = (16 * ver + 128) * ver + 64;
         if ver >= 2 {
@@ -990,14 +990,14 @@ impl<'a> QrCode<'a> {
     // Returns the number of 8-bit data (i.e. not error correction) codewords contained in any
     // QR Code of the given version number and error correction level, with remainder bits discarded.
     // This stateless pure function could be implemented as a (40*4)-cell lookup table.
-    fn get_num_data_codewords(ver: Version, ecl: QrCodeEcc) -> usize {
+    pub(crate) fn get_num_data_codewords(ver: Version, ecl: QrCodeEcc) -> usize {
         QrCode::get_num_raw_data_modules(ver) / 8
             - QrCode::table_get(&ECC_CODEWORDS_PER_BLOCK, ver, ecl)
                 * QrCode::table_get(&NUM_ERROR_CORRECTION_BLOCKS, ver, ecl)
     }
 
     // Returns an entry from the given table based on the given values.
-    fn table_get(table: &'static [[i8; 41]; 4], ver: Version, ecl: QrCodeEcc) -> usize {
+    pub(crate) fn table_get(table: &'static [[i8; 41]; 4], ver: Version, ecl: QrCodeEcc) -> usize {
         table[ecl.ordinal()][usize::from(ver.value())] as usize
     }
 }
@@ -1331,7 +1331,7 @@ const PENALTY_N2: i32 = 3;
 const PENALTY_N3: i32 = 40;
 const PENALTY_N4: i32 = 10;
 
-static ECC_CODEWORDS_PER_BLOCK: [[i8; 41]; 4] = [
+pub(crate) static ECC_CODEWORDS_PER_BLOCK: [[i8; 41]; 4] = [
     // Version: (note that index 0 is for padding, and is set to an illegal value)
     //0,  1,  2,  3,  4,  5,  6,  7,  8,  9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40    Error correction level
     [
@@ -1352,7 +1352,7 @@ static ECC_CODEWORDS_PER_BLOCK: [[i8; 41]; 4] = [
     ], // High
 ];
 
-static NUM_ERROR_CORRECTION_BLOCKS: [[i8; 41]; 4] = [
+pub(crate) static NUM_ERROR_CORRECTION_BLOCKS: [[i8; 41]; 4] = [
     // Version: (note that index 0 is for padding, and is set to an illegal value)
     //0, 1, 2, 3, 4, 5, 6, 7, 8, 9,10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40    Error correction level
     [
@@ -1401,7 +1401,7 @@ impl QrCodeEcc {
     }
 
     // Returns an unsigned 2-bit integer (in the range 0 to 3).
-    fn format_bits(self) -> u8 {
+    pub(crate) fn format_bits(self) -> u8 {
         use QrCodeEcc::*;
         match self {
             Low => 1,
@@ -1645,7 +1645,7 @@ impl<'a> QrSegment<'a> {
 
 // The set of all legal characters in alphanumeric mode,
 // where each character value maps to the index in the string.
-static ALPHANUMERIC_CHARSET: &str = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ $%*+-./:";
+pub(crate) static ALPHANUMERIC_CHARSET: &str = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ $%*+-./:";
 
 /*---- QrSegmentMode functionality ----*/
 

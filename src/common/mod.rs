@@ -16,6 +16,7 @@ pub mod errors;
 pub mod image_output;
 #[cfg(feature = "alloc")]
 pub mod output;
+pub(crate) mod reed_solomon;
 pub mod svg;
 pub mod traits;
 pub mod types;
