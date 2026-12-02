@@ -5,7 +5,7 @@
 //! — any bytes), Reed-Solomon over the Aztec Galois fields, and the standard
 //! bull's-eye / mode-message / spiral layout (ISO/IEC 24778), so the output
 //! decodes on conforming readers.  Compact (1–4 layers) and full-range
-//! (1–12 layers) symbols are supported.
+//! (4–32 layers, up to 151×151 modules) symbols are supported.
 #![forbid(unsafe_code)]
 
 use crate::common::{errors::EncodeError, traits::BarcodeEncoder, types::Encoded};
@@ -13,11 +13,16 @@ use crate::gs1::element_string::{self, AiSegment, GS, MAX_SEGMENTS, parse_parent
 
 // ---- Bounds ----------------------------------------------------------------
 
-const MAX_LAYERS_FULL: usize = 12;
-const MAX_BITS: usize = 4096;
-const MAX_WORDS: usize = 1024;
-const MAX_EC: usize = 512;
-const MAX_MATRIX: usize = 67;
+const MAX_LAYERS_FULL: usize = 32;
+/// Bits in a full-range 32-layer symbol: (112 + 16 × 32) × 32.
+const MAX_BITS: usize = 19_968;
+/// Codewords in a 32-layer symbol (12-bit words).
+const MAX_WORDS: usize = MAX_BITS / 12;
+const MAX_EC: usize = MAX_WORDS;
+/// Side of a 32-layer symbol: 14 + 4 × 32 modules plus 9 reference grid lines.
+const MAX_MATRIX: usize = 151;
+/// Longest Binary Shift run: 31 + 2047 bytes (11-bit extended length).
+const MAX_BINARY_SHIFT: usize = 2078;
 /// Largest module count (used to size test buffers).
 #[cfg(test)]
 const MAX_CELLS: usize = MAX_MATRIX * MAX_MATRIX;
@@ -115,23 +120,29 @@ fn rs_encode(gf: &Gf, words: &mut [u16], data_len: usize, ec: usize) {
 
 // ---- Bit buffer ------------------------------------------------------------
 
+/// A bit string packed into 64-bit words.
 struct Bits {
-    bits: [bool; MAX_BITS],
+    words: [u64; MAX_BITS.div_ceil(64)],
     len: usize,
 }
 
 impl Bits {
     fn new() -> Bits {
         Bits {
-            bits: [false; MAX_BITS],
+            words: [0; MAX_BITS.div_ceil(64)],
             len: 0,
         }
     }
+    fn get(&self, i: usize) -> bool {
+        self.words[i / 64] & (1 << (i % 64)) != 0
+    }
     fn push(&mut self, b: bool) -> Result<(), EncodeError> {
-        *self
-            .bits
-            .get_mut(self.len)
-            .ok_or(EncodeError::DataTooLong)? = b;
+        if self.len >= MAX_BITS {
+            return Err(EncodeError::DataTooLong);
+        }
+        if b {
+            self.words[self.len / 64] |= 1 << (self.len % 64);
+        }
         self.len += 1;
         Ok(())
     }
@@ -158,7 +169,7 @@ fn stuff_bits(input: &Bits, word_size: usize, out: &mut Bits) -> Result<(), Enco
         let mut word = 0u32;
         for j in 0..word_size {
             let idx = i + j as isize;
-            if idx as usize >= n || input.bits[idx as usize] {
+            if idx as usize >= n || input.get(idx as usize) {
                 word |= 1 << (word_size - 1 - j);
             }
         }
@@ -192,7 +203,7 @@ fn generate_check_words(
     for i in 0..message_words {
         let mut v = 0u16;
         for j in 0..word_size {
-            if input.bits[i * word_size + j] {
+            if input.get(i * word_size + j) {
                 v |= 1 << (word_size - j - 1);
             }
         }
@@ -266,32 +277,32 @@ fn draw_mode_message(m: &mut Matrix, compact: bool, size: usize, mode: &Bits) {
     if compact {
         for i in 0..7 {
             let offset = center - 3 + i;
-            if mode.bits[i] {
+            if mode.get(i) {
                 m.set(offset, center - 5);
             }
-            if mode.bits[i + 7] {
+            if mode.get(i + 7) {
                 m.set(center + 5, offset);
             }
-            if mode.bits[20 - i] {
+            if mode.get(20 - i) {
                 m.set(offset, center + 5);
             }
-            if mode.bits[27 - i] {
+            if mode.get(27 - i) {
                 m.set(center - 5, offset);
             }
         }
     } else {
         for i in 0..10 {
             let offset = center - 5 + i + i / 5;
-            if mode.bits[i] {
+            if mode.get(i) {
                 m.set(offset, center - 7);
             }
-            if mode.bits[i + 10] {
+            if mode.get(i + 10) {
                 m.set(center + 7, offset);
             }
-            if mode.bits[29 - i] {
+            if mode.get(29 - i) {
                 m.set(offset, center + 7);
             }
-            if mode.bits[39 - i] {
+            if mode.get(39 - i) {
                 m.set(center - 7, offset);
             }
         }
@@ -339,16 +350,18 @@ impl BarcodeEncoder for Aztec {
 /// Appends a Binary Shift (B/S) run of `data` to `bits`. Encoding is in UPPER
 /// mode before and after the run.
 fn push_binary_shift(bits: &mut Bits, data: &[u8]) -> Result<(), EncodeError> {
-    bits.push_bits(31, 5)?; // B/S latch
-    let count = data.len();
-    if count <= 31 {
-        bits.push_bits(count as u32, 5)?;
-    } else {
-        bits.push_bits(0, 5)?;
-        bits.push_bits((count - 31) as u32, 11)?;
-    }
-    for &b in data {
-        bits.push_bits(b as u32, 8)?;
+    for run in data.chunks(MAX_BINARY_SHIFT) {
+        bits.push_bits(31, 5)?; // B/S latch
+        let count = run.len();
+        if count <= 31 {
+            bits.push_bits(count as u32, 5)?;
+        } else {
+            bits.push_bits(0, 5)?;
+            bits.push_bits((count - 31) as u32, 11)?;
+        }
+        for &b in run {
+            bits.push_bits(b as u32, 8)?;
+        }
     }
     Ok(())
 }
@@ -521,16 +534,16 @@ fn encode_bits(bits: &Bits, buf: &mut [bool]) -> Result<Encoded, EncodeError> {
         for j in 0..row_size {
             let column_offset = j * 2;
             for k in 0..2 {
-                if message.bits[row_offset + column_offset + k] {
+                if message.get(row_offset + column_offset + k) {
                     m.set(amap[i * 2 + k], amap[i * 2 + j]);
                 }
-                if message.bits[row_offset + row_size * 2 + column_offset + k] {
+                if message.get(row_offset + row_size * 2 + column_offset + k) {
                     m.set(amap[i * 2 + j], amap[base - 1 - i * 2 - k]);
                 }
-                if message.bits[row_offset + row_size * 4 + column_offset + k] {
+                if message.get(row_offset + row_size * 4 + column_offset + k) {
                     m.set(amap[base - 1 - i * 2 - k], amap[base - 1 - i * 2 - j]);
                 }
-                if message.bits[row_offset + row_size * 6 + column_offset + k] {
+                if message.get(row_offset + row_size * 6 + column_offset + k) {
                     m.set(amap[base - 1 - i * 2 - j], amap[i * 2 + k]);
                 }
             }
@@ -617,7 +630,7 @@ mod tests {
         let mut bits = Bits::new();
         push_fnc1(&mut bits).unwrap();
         assert_eq!(bits.len, 13);
-        assert!(bits.bits[..13].iter().all(|&b| !b));
+        assert!((0..13).all(|i| !bits.get(i)));
     }
 
     #[test]
