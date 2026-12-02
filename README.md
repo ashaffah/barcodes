@@ -100,6 +100,8 @@ which streams into any `core::fmt::Write` sink.
 | GS1 DataBar Stacked                 | `barcodes::gs1::databar`          | ✅     |
 | GS1 DataBar Stacked Omnidirectional | `barcodes::gs1::databar`          | ✅     |
 | GS1 DataBar Limited                 | `barcodes::gs1::databar`          | ✅     |
+| GS1 DataBar Expanded                | `barcodes::gs1::databar_expanded` | ✅     |
+| GS1 DataBar Expanded Stacked        | `barcodes::gs1::databar_expanded` | ✅     |
 | GS1 DataMatrix                      | `barcodes::twod::datamatrix`      | ✅     |
 | GS1 QR Code                         | `barcodes::twod::qrcode`          | ✅     |
 | GS1 Aztec Code                      | `barcodes::twod::aztec`           | ✅     |
@@ -369,6 +371,22 @@ let stacked = DataBarStacked::encode("0950110153001").unwrap().to_svg_string();
 let omni = DataBarStackedOmni::encode("0950110153001").unwrap().to_svg_string();
 let limited = DataBarLimited::encode("1501234567890").unwrap().to_svg_string();
 println!("{stacked}\n{omni}\n{limited}");
+```
+
+### GS1 DataBar Expanded and Expanded Stacked
+
+Any GS1 element string up to 74 numeric or 41 alphanumeric characters.
+`DataBarExpandedStacked::encode` uses 2 columns (4 segments) per row;
+`encode_segments_into` takes the column count (1 to 11):
+
+```rust
+use barcodes::common::traits::BarcodeEncoder;
+use barcodes::gs1::databar_expanded::{DataBarExpanded, DataBarExpandedStacked};
+
+let input = "(01)98898765432106(3202)012345(15)991231(10)ABC123";
+let expanded = DataBarExpanded::encode(input).unwrap().to_svg_string();
+let stacked = DataBarExpandedStacked::encode(input).unwrap().to_svg_string();
+println!("{expanded}\n{stacked}");
 ```
 
 ### PDF417
