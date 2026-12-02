@@ -730,7 +730,11 @@ macro_rules! stacked_image_decoder {
 }
 stacked_image_decoder!(DataBarStacked, DataBarStackedOmni, DataBarExpandedStacked);
 
-crate::common::scan::linear_image_decoder!(DataBar, DataBarLimited, DataBarExpanded);
+crate::common::scan::linear_image_decoder!(
+    DataBar => (45, 45),
+    DataBarLimited => (45, 45),
+    DataBarExpanded => (25, MAX_RUNS),
+);
 
 #[cfg(test)]
 mod tests {

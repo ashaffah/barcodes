@@ -15,3 +15,4 @@ mod pdf417_decode;
 mod pdf417_table;
 pub mod qrcode;
 mod qrcode_decode;
+mod qrcode_detect;

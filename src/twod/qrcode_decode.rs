@@ -12,11 +12,12 @@ use super::qrcode::{
     ALPHANUMERIC_CHARSET, ECC_CODEWORDS_PER_BLOCK, Gs1QrCode, NUM_ERROR_CORRECTION_BLOCKS, QrCode,
     QrCodeEcc, Version,
 };
+use super::qrcode_detect::detect_qr;
 use crate::common::decode::{
     BarcodeDecoder, ByteOut, DecodeError, Decoded, Identifier, ImageDecoder, ImageView,
 };
 use crate::common::reed_solomon::{Field, correct};
-use crate::common::scan::{Binary, MAX_RUNS, round};
+use crate::common::scan::{Binary, LocalThreshold, MAX_RUNS, round};
 use crate::common::types::Encoded;
 
 const GS: u8 = 0x1D;
@@ -193,7 +194,11 @@ fn decode_segments(data: &[u8], version: u8, o: &mut ByteOut) -> Result<u8, Deco
 }
 
 /// Decodes a QR Code from its `size` × `size` modules.
-fn decode_qr(modules: &[bool], size: usize, out: &mut [u8]) -> Result<Decoded, DecodeError> {
+pub(super) fn decode_qr(
+    modules: &[bool],
+    size: usize,
+    out: &mut [u8],
+) -> Result<Decoded, DecodeError> {
     if !(21..=177).contains(&size) || !(size - 17).is_multiple_of(4) {
         return Err(DecodeError::NotFound);
     }
@@ -401,15 +406,45 @@ fn decode_qr_image(img: &ImageView, out: &mut [u8]) -> Result<Decoded, DecodeErr
     Err(error)
 }
 
+/// A pure image first, then detection with a global threshold, a local one,
+/// and a local one on the negated image.
+fn read_qr(img: &ImageView, out: &mut [u8]) -> Result<Decoded, DecodeError> {
+    let mut error = match decode_qr_image(img, out) {
+        Ok(d) => return Ok(d),
+        Err(e @ DecodeError::BufferTooSmall) => return Err(e),
+        Err(e) => e,
+    };
+    let global = Binary::new(img)?;
+    let mut keep = |r: Result<Decoded, DecodeError>| match r {
+        Ok(d) => Some(Ok(d)),
+        Err(e @ DecodeError::BufferTooSmall) => Some(Err(e)),
+        Err(DecodeError::NotFound) => None,
+        Err(e) => {
+            error = e;
+            None
+        }
+    };
+    if let Some(r) = keep(detect_qr(&global, out)) {
+        return r;
+    }
+    for negated in [false, true] {
+        let t = LocalThreshold::new(img, negated);
+        if let Some(r) = keep(detect_qr(&Binary::local(img, &t), out)) {
+            return r;
+        }
+    }
+    Err(error)
+}
+
 impl ImageDecoder for QrCode<'_> {
     fn decode_image(image: &ImageView<'_>, out: &mut [u8]) -> Result<Decoded, DecodeError> {
-        decode_qr_image(image, out)
+        read_qr(image, out)
     }
 }
 
 impl ImageDecoder for Gs1QrCode {
     fn decode_image(image: &ImageView<'_>, out: &mut [u8]) -> Result<Decoded, DecodeError> {
-        let d = decode_qr_image(image, out)?;
+        let d = read_qr(image, out)?;
         if !matches!(d.identifier.as_str(), "]Q3" | "]Q4") {
             return Err(DecodeError::NotFound);
         }

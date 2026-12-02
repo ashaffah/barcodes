@@ -401,7 +401,15 @@ impl BarcodeDecoder for Itf14 {
     }
 }
 
-crate::common::scan::linear_image_decoder!(Code128, Gs1_128, Code39, Code93, Codabar, Itf, Itf14);
+crate::common::scan::linear_image_decoder!(
+    Code128 => (19, MAX_RUNS),
+    Gs1_128 => (25, MAX_RUNS),
+    Code39 => (29, MAX_RUNS),
+    Code93 => (31, MAX_RUNS),
+    Codabar => (15, MAX_RUNS),
+    Itf => (17, MAX_RUNS),
+    Itf14 => (77, 77),
+);
 
 #[cfg(test)]
 mod tests {
