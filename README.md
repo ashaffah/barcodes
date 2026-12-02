@@ -88,6 +88,7 @@ which streams into any `core::fmt::Write` sink.
 | EAN-8                       | `barcodes::ean_upc::ean8`    | ✅     |
 | UPC-A                       | `barcodes::ean_upc::upca`    | ✅     |
 | UPC-E                       | `barcodes::ean_upc::upce`    | ✅     |
+| EAN-2 and EAN-5 add-ons     | `barcodes::ean_upc::addon`   | ✅     |
 | Code 128 (A/B/C)            | `barcodes::linear::code128`  | ✅     |
 | Code 39                     | `barcodes::linear::code39`   | ✅     |
 | Code 93                     | `barcodes::linear::code93`   | ✅     |
@@ -325,6 +326,21 @@ let svg = output.to_svg_string();
 println!("{svg}");
 ```
 
+### EAN-2 and EAN-5 add-ons
+
+The add-on is encoded on its own; print it to the right of the EAN-13, UPC-A or
+UPC-E symbol with a gap of light modules (Zint uses 7 to 12, or 9 to 12 after
+UPC-A):
+
+```rust
+use barcodes::common::traits::BarcodeEncoder;
+use barcodes::ean_upc::addon::{Ean2, Ean5};
+
+let issue = Ean2::encode("05").unwrap().to_svg_string();
+let price = Ean5::encode("52495").unwrap().to_svg_string();
+println!("{issue}\n{price}");
+```
+
 ### GS1 DataBar Omnidirectional
 
 ```rust
@@ -448,7 +464,7 @@ compile error.
 | Module              | Description                                      |
 | ------------------- | ------------------------------------------------ |
 | `barcodes::common`  | Shared traits, types, errors, and output helpers |
-| `barcodes::ean_upc` | EAN-13, EAN-8, UPC-A, UPC-E                      |
+| `barcodes::ean_upc` | EAN-13, EAN-8, UPC-A, UPC-E, EAN-2/EAN-5 add-ons |
 | `barcodes::linear`  | Code 128, Code 39, Code 93, Codabar, ITF, ITF-14 |
 | `barcodes::gs1`     | GS1-128, GS1 DataBar, GS1 element strings        |
 | `barcodes::twod`    | PDF417, Data Matrix, Aztec Code, QR Code         |

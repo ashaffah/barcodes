@@ -34,7 +34,7 @@ pub(crate) const L_CODE: [[bool; 7]; 10] = [
 ];
 
 /// G-code (even parity) patterns for digits 0–9.  7 modules each.
-const G_CODE: [[bool; 7]; 10] = [
+pub(crate) const G_CODE: [[bool; 7]; 10] = [
     [false, true, false, false, true, true, true],   // 0
     [false, true, true, false, false, true, true],   // 1
     [false, false, true, true, false, true, true],   // 2
