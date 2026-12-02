@@ -18,6 +18,7 @@ Zero external dependencies, pure `no_std`, and **zero heap allocation** by defau
   `to_svg_string()`)
 - Optional image output (PNG, GIF, WebP) via `image` feature
 - Supports 16+ barcode symbologies: linear, 2D, and postal
+- Decoders for every supported symbology, reading module grids back to data
 
 ## Installation
 
@@ -79,37 +80,71 @@ which streams into any `core::fmt::Write` sink.
 > or switch to the zero-allocation `encode_into` shown above. See
 > [CHANGELOG.md](CHANGELOG.md#migration-from-01x).
 
+## Decoding
+
+Every encoder type also implements
+[`BarcodeDecoder`](https://docs.rs/barcodes/latest/barcodes/common/decode/trait.BarcodeDecoder.html).
+It reads a symbol back from its modules, in the layout `encode_into` writes,
+and writes the data into a caller-provided byte buffer. Decoders do not
+allocate either. They take module grids, not camera images.
+
+```rust
+use barcodes::common::decode::BarcodeDecoder;
+use barcodes::common::traits::BarcodeEncoder;
+use barcodes::twod::datamatrix::Gs1DataMatrix;
+
+let mut buf = [false; 144 * 144];
+let symbol = Gs1DataMatrix::encode_into("(01)12345678901231(10)ABC123", &mut buf).unwrap();
+
+let mut out = [0u8; 64];
+let decoded = Gs1DataMatrix::decode_into(symbol, &buf, &mut out).unwrap();
+assert_eq!(decoded.identifier.as_str(), "]d2");
+assert_eq!(&out[..decoded.len], b"011234567890123110ABC123");
+```
+
+The result carries the AIM symbology identifier (ISO/IEC 15424), such as
+`]E0` for EAN-13 or `]d2` for GS1 DataMatrix. GS1 data uses GS (`0x1D`) as the
+separator, so it can be passed to `gs1::parse_element_string`. QR Code, Data
+Matrix, Aztec Code and PDF417 correct damaged codewords with Reed-Solomon.
+Data after an ECI is returned as raw bytes, without character set conversion.
+
 ## Supported symbologies
 
-| Symbology                           | Module                            | Status |
-| ----------------------------------- | --------------------------------- | ------ |
-| QR Code (Model 2)                   | `barcodes::twod::qrcode`          | ✅     |
-| EAN-13                              | `barcodes::ean_upc::ean13`        | ✅     |
-| EAN-8                               | `barcodes::ean_upc::ean8`         | ✅     |
-| UPC-A                               | `barcodes::ean_upc::upca`         | ✅     |
-| UPC-E                               | `barcodes::ean_upc::upce`         | ✅     |
-| EAN-2 and EAN-5 add-ons             | `barcodes::ean_upc::addon`        | ✅     |
-| Code 128 (A/B/C)                    | `barcodes::linear::code128`       | ✅     |
-| Code 39                             | `barcodes::linear::code39`        | ✅     |
-| Code 93                             | `barcodes::linear::code93`        | ✅     |
-| Codabar (NW-7)                      | `barcodes::linear::codabar`       | ✅     |
-| ITF (Interleaved 2 of 5)            | `barcodes::linear::itf`           | ✅     |
-| ITF-14                              | `barcodes::linear::itf`           | ✅     |
-| GS1-128                             | `barcodes::gs1::gs1_128`          | ✅     |
-| GS1 DataBar Omnidirectional         | `barcodes::gs1::databar`          | ✅     |
-| GS1 DataBar Stacked                 | `barcodes::gs1::databar`          | ✅     |
-| GS1 DataBar Stacked Omnidirectional | `barcodes::gs1::databar`          | ✅     |
-| GS1 DataBar Limited                 | `barcodes::gs1::databar`          | ✅     |
-| GS1 DataBar Expanded                | `barcodes::gs1::databar_expanded` | ✅     |
-| GS1 DataBar Expanded Stacked        | `barcodes::gs1::databar_expanded` | ✅     |
-| GS1 DataMatrix                      | `barcodes::twod::datamatrix`      | ✅     |
-| GS1 QR Code                         | `barcodes::twod::qrcode`          | ✅     |
-| GS1 Aztec Code                      | `barcodes::twod::aztec`           | ✅     |
-| PDF417                              | `barcodes::twod::pdf417`          | ✅     |
-| Data Matrix (ECC 200)               | `barcodes::twod::datamatrix`      | ✅     |
-| Aztec Code                          | `barcodes::twod::aztec`           | ✅     |
-| USPS Intelligent Mail (IMb)         | `barcodes::postal::imb`           | ✅     |
-| Royal Mail RM4SCC                   | `barcodes::postal::rm4scc`        | ✅     |
+Every symbology has an encoder and a decoder. The last column is the AIM
+symbology identifier the decoder reports for plain data; the modifier changes
+with an ECI, FNC1 or structured append (for example `]Q2` for QR Code with an
+ECI). ISO/IEC 15424 defines no identifier for the postal symbols, so they
+report `]X0`.
+
+| Symbology                           | Module                            | Decoder identifier |
+| ----------------------------------- | --------------------------------- | ------------------ |
+| QR Code (Model 2)                   | `barcodes::twod::qrcode`          | `]Q1`              |
+| EAN-13                              | `barcodes::ean_upc::ean13`        | `]E0`              |
+| EAN-8                               | `barcodes::ean_upc::ean8`         | `]E4`              |
+| UPC-A                               | `barcodes::ean_upc::upca`         | `]E0`              |
+| UPC-E                               | `barcodes::ean_upc::upce`         | `]E0`              |
+| EAN-2 and EAN-5 add-ons             | `barcodes::ean_upc::addon`        | `]E1`, `]E2`       |
+| Code 128 (A/B/C)                    | `barcodes::linear::code128`       | `]C0`              |
+| Code 39                             | `barcodes::linear::code39`        | `]A0`              |
+| Code 93                             | `barcodes::linear::code93`        | `]G0`              |
+| Codabar (NW-7)                      | `barcodes::linear::codabar`       | `]F0`              |
+| ITF (Interleaved 2 of 5)            | `barcodes::linear::itf`           | `]I0`              |
+| ITF-14                              | `barcodes::linear::itf`           | `]I1`              |
+| GS1-128                             | `barcodes::gs1::gs1_128`          | `]C1`              |
+| GS1 DataBar Omnidirectional         | `barcodes::gs1::databar`          | `]e0`              |
+| GS1 DataBar Stacked                 | `barcodes::gs1::databar`          | `]e0`              |
+| GS1 DataBar Stacked Omnidirectional | `barcodes::gs1::databar`          | `]e0`              |
+| GS1 DataBar Limited                 | `barcodes::gs1::databar`          | `]e0`              |
+| GS1 DataBar Expanded                | `barcodes::gs1::databar_expanded` | `]e0`              |
+| GS1 DataBar Expanded Stacked        | `barcodes::gs1::databar_expanded` | `]e0`              |
+| GS1 DataMatrix                      | `barcodes::twod::datamatrix`      | `]d2`              |
+| GS1 QR Code                         | `barcodes::twod::qrcode`          | `]Q3`              |
+| GS1 Aztec Code                      | `barcodes::twod::aztec`           | `]z1`              |
+| PDF417                              | `barcodes::twod::pdf417`          | `]L2`              |
+| Data Matrix (ECC 200)               | `barcodes::twod::datamatrix`      | `]d1`              |
+| Aztec Code                          | `barcodes::twod::aztec`           | `]z0`              |
+| USPS Intelligent Mail (IMb)         | `barcodes::postal::imb`           | `]X0`              |
+| Royal Mail RM4SCC                   | `barcodes::postal::rm4scc`        | `]X0`              |
 
 ## Usage
 
@@ -493,7 +528,7 @@ compile error.
 | ----------- | ----------------------------------------------------- | ------- |
 | _(default)_ | zero-alloc `encode_into` + `core::fmt::Write` SVG     | —       |
 | `alloc`     | owned `encode()` → `BarcodeOutput`, `to_svg_string()` | —       |
-| `std`       | `std::error::Error` for `EncodeError`                 | `alloc` |
+| `std`       | `std::error::Error` for `EncodeError`, `DecodeError`  | `alloc` |
 | `image`     | raster output `to_image()` (PNG/GIF/WebP)             | `std`   |
 
 ## Modules Overview

@@ -4,6 +4,20 @@
 //! that [`encode_into`](crate::common::traits::BarcodeEncoder::encode_into)
 //! writes, and write the data into a caller-provided byte buffer. Like the
 //! encoders they are `no_std` and do not allocate.
+//!
+//! ```rust
+//! use barcodes::common::decode::BarcodeDecoder;
+//! use barcodes::common::traits::BarcodeEncoder;
+//! use barcodes::twod::datamatrix::Gs1DataMatrix;
+//!
+//! let mut buf = [false; 144 * 144];
+//! let symbol = Gs1DataMatrix::encode_into("(01)12345678901231(10)ABC123", &mut buf).unwrap();
+//!
+//! let mut out = [0u8; 64];
+//! let decoded = Gs1DataMatrix::decode_into(symbol, &buf, &mut out).unwrap();
+//! assert_eq!(decoded.identifier.as_str(), "]d2");
+//! assert_eq!(&out[..decoded.len], b"011234567890123110ABC123");
+//! ```
 #![forbid(unsafe_code)]
 
 use core::fmt;

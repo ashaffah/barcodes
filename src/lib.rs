@@ -13,14 +13,21 @@
 //! (returns an owned [`BarcodeOutput`](common::types::BarcodeOutput)) and SVG
 //! string rendering.  The `image` feature (implies `std`) adds raster output.
 //!
+//! ## Decoding
+//!
+//! Every encoder type also implements
+//! [`BarcodeDecoder`](common::decode::BarcodeDecoder), which reads a symbol
+//! back from its modules into a byte buffer, also without allocating. See
+//! [`common::decode`].
+//!
 //! ## Modules
 //!
 //! - [`common`]  — shared traits, types, errors, and output helpers
-//! - [`ean_upc`] — EAN-13, EAN-8, UPC-A, UPC-E, EAN-2/EAN-5 add-on encoders
-//! - [`linear`]  — Code 128, Code 39, Code 93, Codabar, ITF, ITF-14 encoders
-//! - [`gs1`]     — GS1-128 and GS1 DataBar family encoders, GS1 element strings
-//! - [`twod`]    — PDF417, Data Matrix, Aztec Code, QR Code encoders
-//! - [`postal`]  — USPS IMb and Royal Mail RM4SCC encoders
+//! - [`ean_upc`] — EAN-13, EAN-8, UPC-A, UPC-E, EAN-2/EAN-5 add-on encoders and decoders
+//! - [`linear`]  — Code 128, Code 39, Code 93, Codabar, ITF, ITF-14 encoders and decoders
+//! - [`gs1`]     — GS1-128 and GS1 DataBar family encoders and decoders, GS1 element strings
+//! - [`twod`]    — PDF417, Data Matrix, Aztec Code, QR Code encoders and decoders
+//! - [`postal`]  — USPS IMb and Royal Mail RM4SCC encoders and decoders
 #![forbid(unsafe_code)]
 #![no_std]
 // Some docs link to items that exist only with the `alloc` or `image`
