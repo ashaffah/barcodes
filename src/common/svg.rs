@@ -11,10 +11,19 @@ use core::fmt::{self, Write};
 
 use super::types::Encoded;
 
-const BAR_WIDTH: u32 = 2;
-const LINEAR_QUIET: u32 = 10;
+/// Quiet zone of linear symbols, in modules, on every side. 11 is the largest
+/// minimum among the linear symbologies here (the left side of EAN-13, GS1
+/// General Specifications 5.2.3.4); the others need 10 or fewer.
+pub(crate) const LINEAR_QUIET_MODULES: u32 = 11;
+/// Quiet zone of matrix symbols, in modules, on every side (QR Code needs 4).
+pub(crate) const MATRIX_QUIET_MODULES: u32 = 4;
+
+/// SVG width of one linear module, in px.
+pub(crate) const BAR_WIDTH: u32 = 2;
+const LINEAR_QUIET: u32 = LINEAR_QUIET_MODULES * BAR_WIDTH;
+/// SVG size of one matrix module, in px.
 const MODULE_SIZE: usize = 4;
-const MATRIX_QUIET: usize = 4 * MODULE_SIZE;
+const MATRIX_QUIET: usize = MATRIX_QUIET_MODULES as usize * MODULE_SIZE;
 
 /// Render the symbol described by `encoded` (whose modules live in `buf`) as SVG.
 pub fn write_svg<W: Write>(encoded: Encoded, buf: &[bool], out: &mut W) -> fmt::Result {
@@ -24,10 +33,13 @@ pub fn write_svg<W: Write>(encoded: Encoded, buf: &[bool], out: &mut W) -> fmt::
     }
 }
 
-/// Render a linear barcode (`bars`, one module per entry) as SVG.
+/// Render a linear barcode (`bars`, one module per entry, `height` modules
+/// high) as SVG. A module is 2 px wide, with an 11-module quiet zone on every
+/// side.
 pub fn write_linear<W: Write>(bars: &[bool], height: u32, out: &mut W) -> fmt::Result {
     let total_width = bars.len() as u32 * BAR_WIDTH + 2 * LINEAR_QUIET;
-    let total_height = height + 2 * LINEAR_QUIET;
+    let bar_height = height * BAR_WIDTH;
+    let total_height = bar_height + 2 * LINEAR_QUIET;
 
     write!(
         out,
@@ -38,7 +50,7 @@ pub fn write_linear<W: Write>(bars: &[bool], height: u32, out: &mut W) -> fmt::R
             let x = LINEAR_QUIET + i as u32 * BAR_WIDTH;
             write!(
                 out,
-                r#"<rect x="{x}" y="{LINEAR_QUIET}" width="{BAR_WIDTH}" height="{height}" fill="black"/>"#,
+                r#"<rect x="{x}" y="{LINEAR_QUIET}" width="{BAR_WIDTH}" height="{bar_height}" fill="black"/>"#,
             )?;
         }
     }
@@ -46,6 +58,7 @@ pub fn write_linear<W: Write>(bars: &[bool], height: u32, out: &mut W) -> fmt::R
 }
 
 /// Render a 2D barcode (`modules`, row-major with `width` columns) as SVG.
+/// A module is a 4 × 4 px square, with a 4-module quiet zone on every side.
 pub fn write_matrix<W: Write>(modules: &[bool], width: usize, out: &mut W) -> fmt::Result {
     let rows = modules.len().checked_div(width).unwrap_or(0);
     let px_width = width * MODULE_SIZE + 2 * MATRIX_QUIET;
@@ -124,5 +137,30 @@ mod tests {
         let svg = w.as_str();
         assert!(svg.starts_with("<svg "));
         assert!(svg.contains("viewBox="));
+    }
+
+    #[test]
+    fn linear_svg_geometry_in_modules() {
+        // 3 modules, 10 modules high: 2 px per module, 11-module quiet zone.
+        let mut w = FixedWriter::new();
+        write_linear(&[true, false, true], 10, &mut w).unwrap();
+        let svg = w.as_str();
+        assert!(
+            svg.starts_with(r#"<svg xmlns="http://www.w3.org/2000/svg" width="50" height="64""#)
+        );
+        assert!(svg.contains(r#"<rect x="22" y="22" width="2" height="20" fill="black"/>"#));
+        assert!(svg.contains(r#"<rect x="26" y="22" width="2" height="20" fill="black"/>"#));
+    }
+
+    #[test]
+    fn matrix_svg_geometry() {
+        let mut w = FixedWriter::new();
+        write_matrix(&[true, false, false, true], 2, &mut w).unwrap();
+        let svg = w.as_str();
+        assert!(
+            svg.starts_with(r#"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40""#)
+        );
+        assert!(svg.contains(r#"<rect x="16" y="16" width="4" height="4" fill="black"/>"#));
+        assert!(svg.contains(r#"<rect x="20" y="20" width="4" height="4" fill="black"/>"#));
     }
 }
