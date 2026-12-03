@@ -192,12 +192,23 @@ impl<'a> ImageView<'a> {
 
 /// A decoder that reads a symbol from a grayscale image.
 ///
-/// The image must hold one upright symbol, dark on a light background, such
-/// as a rendered symbol or a straight scan or crop of one. A global threshold
-/// separates dark from light, the module size is measured from a pattern of
-/// the symbology, and the sampled modules go to its
-/// [`BarcodeDecoder`]. Rotated, skewed or perspective-distorted symbols, as
-/// in camera photos, are not found yet; neither are light-on-dark symbols.
+/// A clean, upright image (a rendered symbol or a straight scan) is read
+/// first by measuring the symbol from its bounding box. Otherwise the symbol
+/// is searched for in the whole image with a global threshold, a local one
+/// (for uneven lighting), and a local one on the negated image (for light
+/// symbols on a dark background):
+///
+/// - linear symbols on rows and columns, in either direction, accepted once
+///   two scan lines agree; a long symbol tilted by more than a few degrees
+///   is not crossed whole by any line;
+/// - QR Code, Data Matrix and Aztec Code by their finder patterns, at any
+///   angle and with moderate perspective, among other content;
+/// - PDF417 by its start and stop patterns, near any quarter turn;
+/// - the 4-state postal symbols near any quarter turn, tilted up to 6°;
+/// - stacked DataBar near any quarter turn, on a plain background.
+///
+/// One symbol is decoded per call. The sampled modules go to the
+/// symbology's [`BarcodeDecoder`].
 pub trait ImageDecoder {
     /// Decode the symbol in `image` into `out`.
     ///

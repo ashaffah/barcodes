@@ -1,10 +1,13 @@
-//! Shared steps for decoding from grayscale images: thresholding, run
-//! lengths, module size estimation and grid sampling.
+//! Shared steps for decoding from grayscale images: global and local
+//! thresholds, quarter-turned views, run lengths, module size estimation,
+//! perspective transforms and grid sampling, and the row scanner for linear
+//! symbols.
 //!
-//! The current readers expect a "pure" image, as zxing-cpp calls it: one
-//! upright symbol, dark on a light background, such as a generated or
-//! scanned label. Each symbology measures its module size from a pattern of
-//! its own, samples the modules and hands them to its module decoder.
+//! Each symbology first tries a "pure" image, as zxing-cpp calls it (one
+//! upright symbol, measured from its bounding box), then looks for its own
+//! patterns across the whole image; the detectors of the 2D symbologies are
+//! in their `*_detect` modules. Either way the sampled modules go to the
+//! symbology's module decoder.
 #![forbid(unsafe_code)]
 
 use super::decode::{DecodeError, Decoded, ImageView};

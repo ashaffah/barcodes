@@ -123,9 +123,12 @@ let mut out = [0u8; 64];
 let decoded = Ean13::decode_image(&image, &mut out).unwrap();
 ```
 
-The image must hold one upright symbol, dark on light, such as a rendered
-symbol or a straight scan of one. Rotated or perspective-distorted symbols in
-camera photos are not found yet.
+The symbol can be anywhere in the image, dark on light or light on dark,
+with uneven lighting. QR Code, Data Matrix and Aztec Code are found at any
+angle and with moderate perspective; linear symbols, PDF417, the postal
+symbols and stacked DataBar near any quarter turn (long linear symbols only
+slightly tilted, stacked DataBar on a plain background). One symbol is
+decoded per call.
 
 ## Supported symbologies
 
