@@ -11,7 +11,8 @@
 use super::aztec_decode::decode_aztec;
 use crate::common::decode::{DecodeError, Decoded};
 use crate::common::scan::{
-    Binary, MAX_RUNS, Perspective, all_runs, cross_check, pattern_module, sqrt,
+    Binary, MAX_RUNS, Perspective, Point, all_runs, cross_check, dist, fit_line, intersect,
+    pattern_module,
 };
 use crate::common::types::Encoded;
 
@@ -22,13 +23,6 @@ const RAYS: usize = 180;
 const FULL_HALF: usize = 77;
 /// Grid sampled around a compact centre: 4 layers plus a margin.
 const COMPACT_HALF: usize = 15;
-
-type Point = (f32, f32);
-
-fn dist(a: Point, b: Point) -> f32 {
-    let (dx, dy) = (a.0 - b.0, a.1 - b.1);
-    sqrt(dx * dx + dy * dy)
-}
 
 /// Bull's-eye centres across the image with their module size along the
 /// image axes, merged when they coincide.
@@ -119,48 +113,6 @@ fn ray_changes(bin: &Binary, c: Point, ux: f32, uy: f32, limit: f32) -> ([f32; 8
     (changes, n)
 }
 
-/// Fits a line through `pts` (total least squares). Returns a point on it
-/// and its direction.
-fn fit_line(pts: &[Point]) -> Option<(Point, Point)> {
-    if pts.len() < 3 {
-        return None;
-    }
-    let n = pts.len() as f32;
-    let mx = pts.iter().map(|p| p.0).sum::<f32>() / n;
-    let my = pts.iter().map(|p| p.1).sum::<f32>() / n;
-    let (mut sxx, mut sxy, mut syy) = (0f32, 0f32, 0f32);
-    for p in pts {
-        let (dx, dy) = (p.0 - mx, p.1 - my);
-        sxx += dx * dx;
-        sxy += dx * dy;
-        syy += dy * dy;
-    }
-    // Principal direction of the 2 × 2 covariance.
-    let tr = sxx + syy;
-    let det = sxx * syy - sxy * sxy;
-    let l = tr / 2.0 + sqrt((tr * tr / 4.0 - det).max(0.0));
-    let (dx, dy) = if sxy.abs() > 1e-6 {
-        (l - syy, sxy)
-    } else if sxx >= syy {
-        (1.0, 0.0)
-    } else {
-        (0.0, 1.0)
-    };
-    let len = sqrt(dx * dx + dy * dy);
-    Some(((mx, my), (dx / len, dy / len)))
-}
-
-fn intersect(a: (Point, Point), b: (Point, Point)) -> Option<Point> {
-    let ((px, py), (dx, dy)) = a;
-    let ((qx, qy), (ex, ey)) = b;
-    let den = dx * ey - dy * ex;
-    if den.abs() < 1e-6 {
-        return None;
-    }
-    let t = ((qx - px) * ey - (qy - py) * ex) / den;
-    Some((px + t * dx, py + t * dy))
-}
-
 /// The four corners, clockwise, of the square traced by `pts` around `c`:
 /// rough corners from the farthest points, then the intersections of lines
 /// fitted to the points along each side.
@@ -194,7 +146,7 @@ fn square_corners(c: Point, pts: &[Point]) -> Option<[Point; 4]> {
     };
     let (c2, c4) = (pick(1.0), pick(-1.0));
     // Clockwise in image coordinates (y down): c1, then the corner on the
-    // right of the c1 -> c3 diagonal.
+    // left of the diagonal from c1 to c3.
     let rough = [c1, c4, c3, c2];
     let mut lines = [((0f32, 0f32), (0f32, 0f32)); 4];
     let mut side_pts = [(0f32, 0f32); RAYS];

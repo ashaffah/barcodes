@@ -637,6 +637,56 @@ pub(crate) fn sqrt(v: f32) -> f32 {
     x
 }
 
+/// A point in pixels or modules.
+pub(crate) type Point = (f32, f32);
+
+pub(crate) fn dist(a: Point, b: Point) -> f32 {
+    let (dx, dy) = (a.0 - b.0, a.1 - b.1);
+    sqrt(dx * dx + dy * dy)
+}
+
+/// Fits a line through `pts` (total least squares). Returns a point on it
+/// and its direction.
+pub(crate) fn fit_line(pts: &[Point]) -> Option<(Point, Point)> {
+    if pts.len() < 3 {
+        return None;
+    }
+    let n = pts.len() as f32;
+    let mx = pts.iter().map(|p| p.0).sum::<f32>() / n;
+    let my = pts.iter().map(|p| p.1).sum::<f32>() / n;
+    let (mut sxx, mut sxy, mut syy) = (0f32, 0f32, 0f32);
+    for p in pts {
+        let (dx, dy) = (p.0 - mx, p.1 - my);
+        sxx += dx * dx;
+        sxy += dx * dy;
+        syy += dy * dy;
+    }
+    // Principal direction of the 2 × 2 covariance.
+    let tr = sxx + syy;
+    let det = sxx * syy - sxy * sxy;
+    let l = tr / 2.0 + sqrt((tr * tr / 4.0 - det).max(0.0));
+    let (dx, dy) = if sxy.abs() > 1e-6 {
+        (l - syy, sxy)
+    } else if sxx >= syy {
+        (1.0, 0.0)
+    } else {
+        (0.0, 1.0)
+    };
+    let len = sqrt(dx * dx + dy * dy);
+    Some(((mx, my), (dx / len, dy / len)))
+}
+
+pub(crate) fn intersect(a: (Point, Point), b: (Point, Point)) -> Option<Point> {
+    let ((px, py), (dx, dy)) = a;
+    let ((qx, qy), (ex, ey)) = b;
+    let den = dx * ey - dy * ex;
+    if den.abs() < 1e-6 {
+        return None;
+    }
+    let t = ((qx - px) * ey - (qy - py) * ex) / den;
+    Some((px + t * dx, py + t * dy))
+}
+
 /// Rounds a non-negative value to the nearest integer.
 pub(crate) fn round(v: f32) -> usize {
     (v + 0.5) as usize

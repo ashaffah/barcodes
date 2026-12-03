@@ -11,6 +11,7 @@ mod aztec_decode;
 mod aztec_detect;
 pub mod datamatrix;
 mod datamatrix_decode;
+mod datamatrix_detect;
 pub mod pdf417;
 mod pdf417_decode;
 mod pdf417_table;

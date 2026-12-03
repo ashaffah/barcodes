@@ -11,11 +11,12 @@ use super::datamatrix::{
     DataMatrix, FNC1, Gs1DataMatrix, MAX_BLOCK_DATA, MAX_DATA_CW, MAX_EC, MAX_EC_TOTAL, RECTANGLE,
     SQUARE, Size, UPPER_SHIFT, ec_position, ecc200_placement,
 };
+use super::datamatrix_detect::detect_dm;
 use crate::common::decode::{
     BarcodeDecoder, ByteOut, DecodeError, Decoded, Identifier, ImageDecoder, ImageView,
 };
 use crate::common::reed_solomon::{Field, correct};
-use crate::common::scan::{Binary, MAX_RUNS};
+use crate::common::scan::{Binary, LocalThreshold, MAX_RUNS};
 use crate::common::types::Encoded;
 
 const GS: u8 = 0x1D;
@@ -284,7 +285,11 @@ fn bounding_box(
     Some((t, l, b - t + 1, r - l + 1))
 }
 
-fn decode_dm(symbol: Encoded, modules: &[bool], out: &mut [u8]) -> Result<Decoded, DecodeError> {
+pub(super) fn decode_dm(
+    symbol: Encoded,
+    modules: &[bool],
+    out: &mut [u8],
+) -> Result<Decoded, DecodeError> {
     let Encoded::Matrix { width, height } = symbol else {
         return Err(DecodeError::NotFound);
     };
@@ -392,15 +397,45 @@ fn decode_dm_image(img: &ImageView, out: &mut [u8]) -> Result<Decoded, DecodeErr
     Err(error)
 }
 
+/// A pure image first, then detection with a global threshold, a local one,
+/// and a local one on the negated image.
+fn read_dm(img: &ImageView, out: &mut [u8]) -> Result<Decoded, DecodeError> {
+    let mut error = match decode_dm_image(img, out) {
+        Ok(d) => return Ok(d),
+        Err(e @ DecodeError::BufferTooSmall) => return Err(e),
+        Err(e) => e,
+    };
+    let global = Binary::new(img)?;
+    let mut keep = |r: Result<Decoded, DecodeError>| match r {
+        Ok(d) => Some(Ok(d)),
+        Err(e @ DecodeError::BufferTooSmall) => Some(Err(e)),
+        Err(DecodeError::NotFound) => None,
+        Err(e) => {
+            error = e;
+            None
+        }
+    };
+    if let Some(r) = keep(detect_dm(&global, out)) {
+        return r;
+    }
+    for negated in [false, true] {
+        let t = LocalThreshold::new(img, negated);
+        if let Some(r) = keep(detect_dm(&Binary::local(img, &t), out)) {
+            return r;
+        }
+    }
+    Err(error)
+}
+
 impl ImageDecoder for DataMatrix {
     fn decode_image(image: &ImageView<'_>, out: &mut [u8]) -> Result<Decoded, DecodeError> {
-        decode_dm_image(image, out)
+        read_dm(image, out)
     }
 }
 
 impl ImageDecoder for Gs1DataMatrix {
     fn decode_image(image: &ImageView<'_>, out: &mut [u8]) -> Result<Decoded, DecodeError> {
-        let d = decode_dm_image(image, out)?;
+        let d = read_dm(image, out)?;
         if !matches!(d.identifier.as_str(), "]d2" | "]d5") {
             return Err(DecodeError::NotFound);
         }
