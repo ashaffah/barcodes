@@ -47,10 +47,22 @@
     font-weight: 600;
     cursor: pointer;
   }
-  label.button.secondary {
+  .drop {
+    display: block;
+    margin-bottom: 16px;
+    padding: 22px 16px;
+    border: 2px dashed var(--border);
+    border-radius: 12px;
     background: var(--card);
-    color: var(--text);
-    border: 1px solid var(--border);
+    text-align: center;
+    color: var(--muted);
+    cursor: pointer;
+    transition: border-color 0.15s, background 0.15s;
+  }
+  .drop strong { display: block; color: var(--text); font-size: 1rem; margin-bottom: 2px; }
+  .drop.over {
+    border-color: var(--accent);
+    background: color-mix(in srgb, var(--accent) 10%, var(--card));
   }
   input[type=file] { display: none; }
   .card {
@@ -92,12 +104,16 @@
 <body>
 <main>
   <h1>Barcode scan test</h1>
-  <p class="lead">Point the live camera at a barcode, or take or pick a photo. Images are converted to grayscale here and decoded on the server by the <code>barcodes</code> crate.</p>
+  <p class="lead">Point the live camera at a barcode, take a photo, or drop or choose an image. Images are converted to grayscale here and decoded on the server by the <code>barcodes</code> crate.</p>
   <div class="buttons">
     <button class="button" id="live">Live camera</button>
     <label class="button">Take photo<input id="camera" type="file" accept="image/*" capture="environment"></label>
-    <label class="button secondary">Choose image<input id="library" type="file" accept="image/*"></label>
   </div>
+  <label class="drop" id="drop">
+    <strong>Drop an image here</strong>
+    or tap to choose a file
+    <input id="library" type="file" accept="image/*">
+  </label>
   <p class="hint" id="liveHint"></p>
   <div class="options">
     <label class="size">Longest side
@@ -218,6 +234,28 @@ for (const id of ["camera", "library"]) {
   const input = document.getElementById(id);
   input.addEventListener("change", () => { scan(input.files[0]); input.value = ""; });
 }
+
+// Drag and drop onto the drop box. Drops elsewhere on the page are ignored
+// rather than opening the file in the browser.
+const drop = document.getElementById("drop");
+for (const type of ["dragenter", "dragover"]) {
+  drop.addEventListener(type, e => { e.preventDefault(); drop.classList.add("over"); });
+}
+for (const type of ["dragleave", "dragend"]) {
+  drop.addEventListener(type, () => drop.classList.remove("over"));
+}
+drop.addEventListener("drop", e => {
+  e.preventDefault();
+  drop.classList.remove("over");
+  const file = [...(e.dataTransfer?.files || [])].find(f => f.type.startsWith("image/"));
+  if (file) {
+    scan(file);
+  } else {
+    statusEl.textContent = "That is not an image file.";
+  }
+});
+window.addEventListener("dragover", e => e.preventDefault());
+window.addEventListener("drop", e => e.preventDefault());
 
 // Live camera: one frame at a time is sent, the next once the reply is in.
 let stream = null;
