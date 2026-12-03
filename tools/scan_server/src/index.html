@@ -83,6 +83,7 @@
     font-weight: 600;
   }
   button.button.stop { background: #cf222e; }
+  button.button[hidden] { display: none; }
   .hint { color: var(--muted); font-size: 0.85rem; margin: -8px 0 12px; }
   .found { animation: flash 0.6s ease-out; }
   @keyframes flash { from { background: color-mix(in srgb, var(--ok) 25%, transparent); } to { background: transparent; } }
@@ -113,6 +114,7 @@
   </div>
   <div id="status"></div>
   <div class="card" id="results"><div class="none">No image yet.</div></div>
+  <div class="buttons"><button class="button" id="again" hidden>Scan again</button></div>
   <div class="card"><video id="video" playsinline muted></video><canvas id="preview"></canvas></div>
 </main>
 <script>
@@ -123,6 +125,7 @@ const video = document.getElementById("video");
 const liveButton = document.getElementById("live");
 const liveHint = document.getElementById("liveHint");
 const sizeSelect = document.getElementById("size");
+const againButton = document.getElementById("again");
 
 function escapeHtml(s) {
   return s.replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -188,6 +191,7 @@ function showResults(reply, flash) {
 async function scan(file) {
   if (!file) return;
   stopLive();
+  againButton.hidden = true;
   statusEl.textContent = "Reading image…";
   resultsEl.innerHTML = "";
   const img = await loadImage(file);
@@ -229,6 +233,7 @@ if (!cameraHere && location.protocol === "http:") {
 }
 
 async function startLive() {
+  againButton.hidden = true;
   if (!cameraHere) {
     if (location.protocol === "http:") {
       location.href = httpsUrl;
@@ -292,6 +297,9 @@ async function liveLoop() {
       if (document.getElementById("stopOnFound").checked) {
         stopLive();
         canvas.style.display = "";
+        // Offer to go on scanning with the camera.
+        againButton.hidden = false;
+        againButton.scrollIntoView({ behavior: "smooth", block: "nearest" });
         break;
       }
     }
@@ -299,6 +307,7 @@ async function liveLoop() {
 }
 
 liveButton.addEventListener("click", () => (stream ? stopLive() : startLive()));
+againButton.addEventListener("click", () => startLive());
 if (new URLSearchParams(location.search).get("live") === "1" && cameraHere) {
   startLive();
 }
