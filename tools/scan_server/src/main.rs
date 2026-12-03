@@ -1,27 +1,33 @@
-//! A small HTTP server for trying the image decoders from a phone.
+//! A small HTTP and HTTPS server for trying the barcodes image decoders
+//! from a phone.
 //!
-//! Run it with `cargo run --release --example scan_server` and open the
-//! printed address on a phone in the same network. The page takes a photo
-//! (or picks one), or reads frames from the live camera, draws them into a
-//! canvas, converts them to grayscale in the browser and posts the raw
-//! pixels here; the symbologies' `ImageDecoder`s are tried and the results
-//! are shown. The browser does the JPEG or HEIC decoding, so the server
-//! needs no image library.
+//! Run it with `cargo run --release` in this directory and open the printed
+//! address on a phone in the same network. The page takes a photo (or picks
+//! one), or reads frames from the live camera, draws them into a canvas,
+//! converts them to grayscale in the browser and posts the raw pixels here;
+//! the symbologies' `ImageDecoder`s are tried and the results are shown. The
+//! browser does the JPEG or HEIC decoding, so the server needs no image
+//! library.
 //!
-//! Some browsers allow the live camera only on https pages (or localhost);
-//! the page says so when the camera is not available. Then run
-//! `python3 examples/scan_server_tls.py` as well and open the https address
-//! it prints.
+//! Some browsers offer the live camera only on https pages (or localhost),
+//! so the same page is also served over https, with a self-signed
+//! certificate made at start for this machine's local address. When the
+//! camera is not available on the http page, the page moves to the https
+//! one; the browser warns about the certificate first.
 //!
-//! An optional argument sets the port (default 8080).
+//! Arguments: [http port, default 8080] [https port, default 8443].
+//!
+//! This is a separate crate so that its TLS dependencies stay out of the
+//! library's builds.
 
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{TcpListener, TcpStream, UdpSocket};
+use std::net::{IpAddr, TcpListener, UdpSocket};
+use std::sync::Arc;
 use std::time::Instant;
 
 use barcodes::common::decode::{DecodeError, Decoded, ImageDecoder, ImageView};
 
-const PAGE: &str = include_str!("scan_server.html");
+const PAGE: &str = include_str!("index.html");
 /// Largest image accepted, in pixels (the page scales photos down first).
 const MAX_PIXELS: usize = 4096 * 4096;
 
@@ -125,21 +131,27 @@ fn decode_all(pixels: &[u8], width: usize, height: usize, first: bool, postal: b
     )
 }
 
-fn respond(stream: &mut TcpStream, status: &str, kind: &str, body: &[u8]) -> std::io::Result<()> {
+fn respond(stream: &mut impl Write, status: &str, kind: &str, body: &[u8]) -> std::io::Result<()> {
     write!(
         stream,
         "HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
         body.len()
     )?;
-    stream.write_all(body)
+    stream.write_all(body)?;
+    stream.flush()
 }
 
-fn handle(stream: TcpStream) -> std::io::Result<()> {
-    let mut reader = BufReader::new(stream.try_clone()?);
+/// Serves one request on `stream` (plain or TLS). The page learns the https
+/// port so it can move there for the camera.
+fn handle<S: Read + Write>(stream: S, https_port: u16) -> std::io::Result<()> {
+    let mut reader = BufReader::new(stream);
     let mut line = String::new();
     reader.read_line(&mut line)?;
     let mut parts = line.split_whitespace();
-    let (method, path) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""));
+    let (method, path) = (
+        parts.next().unwrap_or("").to_string(),
+        parts.next().unwrap_or("").to_string(),
+    );
     let (mut length, mut width, mut height) = (0usize, 0usize, 0usize);
     loop {
         let mut h = String::new();
@@ -155,22 +167,25 @@ fn handle(stream: TcpStream) -> std::io::Result<()> {
             _ => {}
         }
     }
-    let mut stream = stream;
-    match (method, path) {
-        ("GET", "/") => respond(
-            &mut stream,
-            "200 OK",
-            "text/html; charset=utf-8",
-            PAGE.as_bytes(),
-        ),
-        ("POST", p) if p == "/decode" || p.starts_with("/decode?") => {
-            let query = p.split_once('?').map_or("", |(_, q)| q);
-            let flag = |name: &str| query.split('&').any(|kv| kv == format!("{name}=1"));
-            let (first, postal) = (flag("first"), !query.split('&').any(|kv| kv == "postal=0"));
+    let page_path = path.split('?').next().unwrap_or("");
+    match (method.as_str(), page_path) {
+        ("GET", "/") => {
+            let page = PAGE.replace("{{HTTPS_PORT}}", &https_port.to_string());
+            respond(
+                reader.get_mut(),
+                "200 OK",
+                "text/html; charset=utf-8",
+                page.as_bytes(),
+            )
+        }
+        ("POST", "/decode") => {
+            let query = path.split_once('?').map_or("", |(_, q)| q);
+            let has = |kv: &str| query.split('&').any(|x| x == kv);
+            let (first, postal) = (has("first=1"), !has("postal=0"));
             if width == 0 || height == 0 || width * height > MAX_PIXELS || length != width * height
             {
                 return respond(
-                    &mut stream,
+                    reader.get_mut(),
                     "400 Bad Request",
                     "application/json",
                     br#"{"error":"bad image"}"#,
@@ -182,35 +197,85 @@ fn handle(stream: TcpStream) -> std::io::Result<()> {
             if !first || !reply.contains("\"results\":[]") {
                 println!("{width}x{height}: {reply}");
             }
-            respond(&mut stream, "200 OK", "application/json", reply.as_bytes())
+            respond(
+                reader.get_mut(),
+                "200 OK",
+                "application/json",
+                reply.as_bytes(),
+            )
         }
-        _ => respond(&mut stream, "404 Not Found", "text/plain", b"not found"),
+        _ => respond(
+            reader.get_mut(),
+            "404 Not Found",
+            "text/plain",
+            b"not found",
+        ),
     }
 }
 
 /// This machine's address on the local network: the source address the
 /// system would use to reach a public address. A UDP "connect" only picks
 /// the route; nothing is sent.
-fn local_ip() -> Option<std::net::IpAddr> {
+fn local_ip() -> Option<IpAddr> {
     let socket = UdpSocket::bind("0.0.0.0:0").ok()?;
     socket.connect("192.0.2.1:80").ok()?;
     Some(socket.local_addr().ok()?.ip())
 }
 
-fn main() -> std::io::Result<()> {
-    let port: u16 = std::env::args()
-        .nth(1)
-        .and_then(|p| p.parse().ok())
-        .unwrap_or(8080);
-    let listener = TcpListener::bind(("0.0.0.0", port))?;
-    match local_ip() {
-        Some(ip) => println!("Open http://{ip}:{port}/ on a phone in the same network."),
-        None => println!("Listening on port {port}."),
+/// TLS settings with a self-signed certificate for `ip`, localhost and
+/// 127.0.0.1, made fresh at each start.
+fn tls_config(ip: Option<IpAddr>) -> Result<Arc<rustls::ServerConfig>, Box<dyn std::error::Error>> {
+    let mut names = vec!["localhost".to_string(), "127.0.0.1".to_string()];
+    if let Some(ip) = ip {
+        names.push(ip.to_string());
     }
-    for stream in listener.incoming() {
+    let certified = rcgen::generate_simple_self_signed(names)?;
+    let cert = rustls::pki_types::CertificateDer::from(certified.cert.der().to_vec());
+    let key = rustls::pki_types::PrivateKeyDer::Pkcs8(certified.key_pair.serialize_der().into());
+    let config = rustls::ServerConfig::builder_with_provider(Arc::new(
+        rustls::crypto::ring::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()?
+    .with_no_client_auth()
+    .with_single_cert(vec![cert], key)?;
+    Ok(Arc::new(config))
+}
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let mut args = std::env::args().skip(1);
+    let http_port: u16 = args.next().and_then(|p| p.parse().ok()).unwrap_or(8080);
+    let https_port: u16 = args.next().and_then(|p| p.parse().ok()).unwrap_or(8443);
+    let ip = local_ip();
+    let config = tls_config(ip)?;
+    let http = TcpListener::bind(("0.0.0.0", http_port))?;
+    let https = TcpListener::bind(("0.0.0.0", https_port))?;
+    let host = ip.map_or("localhost".to_string(), |ip| ip.to_string());
+    println!("Open http://{host}:{http_port}/ on a phone in the same network.");
+    println!(
+        "For the live camera the page moves to https://{host}:{https_port}/ (self-signed certificate)."
+    );
+
+    std::thread::spawn(move || {
+        for stream in https.incoming() {
+            let Ok(tcp) = stream else { continue };
+            let config = config.clone();
+            // One thread per connection: a browser checking the certificate
+            // can leave a handshake hanging.
+            std::thread::spawn(move || {
+                let Ok(conn) = rustls::ServerConnection::new(config) else {
+                    return;
+                };
+                let tls = rustls::StreamOwned::new(conn, tcp);
+                if let Err(e) = handle(tls, https_port) {
+                    eprintln!("https request failed: {e}");
+                }
+            });
+        }
+    });
+    for stream in http.incoming() {
         match stream {
             Ok(s) => {
-                if let Err(e) = handle(s) {
+                if let Err(e) = handle(s, https_port) {
                     eprintln!("request failed: {e}");
                 }
             }

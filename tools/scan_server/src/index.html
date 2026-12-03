@@ -218,13 +218,23 @@ for (const id of ["camera", "library"]) {
 // Live camera: one frame at a time is sent, the next once the reply is in.
 let stream = null;
 
-if (!window.isSecureContext || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-  liveHint.textContent = "This browser offers the camera only on https pages. On the computer, also run: python3 examples/scan_server_tls.py, then open the https address it prints.";
+// The server fills in its https port. Browsers that offer the camera only
+// on https pages are sent there, and the camera starts once it loads.
+const HTTPS_PORT = "{{HTTPS_PORT}}";
+const cameraHere = !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia);
+const httpsUrl = `https://${location.hostname}:${HTTPS_PORT}/?live=1`;
+
+if (!cameraHere && location.protocol === "http:") {
+  liveHint.textContent = "The live camera opens on the https address. The browser will warn about the certificate (made by this test server); accept it to continue.";
 }
 
 async function startLive() {
-  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-    statusEl.textContent = "This browser offers no camera here (try the https address from scan_server_tls.py).";
+  if (!cameraHere) {
+    if (location.protocol === "http:") {
+      location.href = httpsUrl;
+    } else {
+      statusEl.textContent = "This browser offers no camera on this page.";
+    }
     return;
   }
   try {
@@ -289,6 +299,9 @@ async function liveLoop() {
 }
 
 liveButton.addEventListener("click", () => (stream ? stopLive() : startLive()));
+if (new URLSearchParams(location.search).get("live") === "1" && cameraHere) {
+  startLive();
+}
 </script>
 </body>
 </html>
