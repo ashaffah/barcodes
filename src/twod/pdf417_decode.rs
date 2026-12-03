@@ -10,11 +10,12 @@
 #![forbid(unsafe_code)]
 
 use super::pdf417::Pdf417;
+use super::pdf417_detect::detect_pdf417;
 use super::pdf417_table::CODEWORD_TABLE;
 use crate::common::decode::{
     BarcodeDecoder, ByteOut, DecodeError, Decoded, Identifier, ImageDecoder, ImageView,
 };
-use crate::common::scan::{Binary, MAX_RUNS, round};
+use crate::common::scan::{Binary, LocalThreshold, MAX_RUNS, round};
 use crate::common::types::Encoded;
 
 const START_PATTERN: u32 = 0x1fea8;
@@ -516,7 +517,7 @@ fn codeword(row: &[bool], x: usize, cluster: usize) -> Option<u16> {
         .map(|v| v as u16)
 }
 
-fn decode_pdf417(
+pub(super) fn decode_pdf417(
     symbol: Encoded,
     modules: &[bool],
     out: &mut [u8],
@@ -620,41 +621,75 @@ impl BarcodeDecoder for Pdf417 {
     }
 }
 
+/// Reads a pure image: the module size from the start pattern (17
+/// modules), rows sampled at that pitch, repeated rows merged.
+fn decode_pdf417_image(image: &ImageView<'_>, out: &mut [u8]) -> Result<Decoded, DecodeError> {
+    let bin = Binary::new(image)?;
+    let bb = bin.bounding_box().ok_or(DecodeError::NotFound)?;
+    let mut runs = [0u16; MAX_RUNS];
+    let (n, x) = bin.row_runs(bb.top + bb.height() / 2, bb.left, bb.right, &mut runs);
+    if n < 8 || x != bb.left {
+        return Err(DecodeError::NotFound);
+    }
+    let m = runs[..8].iter().map(|&r| r as f32).sum::<f32>() / 17.0;
+    let c = round((bb.width() as f32 / m - 69.0) / 17.0);
+    if !(1..=MAX_COLS).contains(&c) {
+        return Err(DecodeError::NotFound);
+    }
+    let width = 17 * c + 69;
+    let mx = bb.width() as f32 / width as f32;
+    let rows = round(bb.height() as f32 / mx).max(1);
+    let my = bb.height() as f32 / rows as f32;
+    let mut grid = [false; (17 * MAX_COLS + 69) * 2 * MAX_ROWS];
+    let kept = bin.sample_distinct_rows(
+        bb.left as f32,
+        bb.top as f32,
+        mx,
+        my,
+        width,
+        rows,
+        &mut grid,
+    )?;
+    let symbol = Encoded::Matrix {
+        width,
+        height: kept,
+    };
+    decode_pdf417(symbol, &grid, out)
+}
+
+/// A pure image first, then detection with a global threshold, a local one,
+/// and a local one on the negated image.
+fn read_pdf417(img: &ImageView, out: &mut [u8]) -> Result<Decoded, DecodeError> {
+    let mut error = match decode_pdf417_image(img, out) {
+        Ok(d) => return Ok(d),
+        Err(e @ DecodeError::BufferTooSmall) => return Err(e),
+        Err(e) => e,
+    };
+    let global = Binary::new(img)?;
+    let mut keep = |r: Result<Decoded, DecodeError>| match r {
+        Ok(d) => Some(Ok(d)),
+        Err(e @ DecodeError::BufferTooSmall) => Some(Err(e)),
+        Err(DecodeError::NotFound) => None,
+        Err(e) => {
+            error = e;
+            None
+        }
+    };
+    if let Some(r) = keep(detect_pdf417(&global, out)) {
+        return r;
+    }
+    for negated in [false, true] {
+        let t = LocalThreshold::new(img, negated);
+        if let Some(r) = keep(detect_pdf417(&Binary::local(img, &t), out)) {
+            return r;
+        }
+    }
+    Err(error)
+}
+
 impl ImageDecoder for Pdf417 {
-    /// Reads the module size from the start pattern (17 modules), samples
-    /// the rows at that pitch and merges repeated rows.
     fn decode_image(image: &ImageView<'_>, out: &mut [u8]) -> Result<Decoded, DecodeError> {
-        let bin = Binary::new(image)?;
-        let bb = bin.bounding_box().ok_or(DecodeError::NotFound)?;
-        let mut runs = [0u16; MAX_RUNS];
-        let (n, x) = bin.row_runs(bb.top + bb.height() / 2, bb.left, bb.right, &mut runs);
-        if n < 8 || x != bb.left {
-            return Err(DecodeError::NotFound);
-        }
-        let m = runs[..8].iter().map(|&r| r as f32).sum::<f32>() / 17.0;
-        let c = round((bb.width() as f32 / m - 69.0) / 17.0);
-        if !(1..=MAX_COLS).contains(&c) {
-            return Err(DecodeError::NotFound);
-        }
-        let width = 17 * c + 69;
-        let mx = bb.width() as f32 / width as f32;
-        let rows = round(bb.height() as f32 / mx).max(1);
-        let my = bb.height() as f32 / rows as f32;
-        let mut grid = [false; (17 * MAX_COLS + 69) * 2 * MAX_ROWS];
-        let kept = bin.sample_distinct_rows(
-            bb.left as f32,
-            bb.top as f32,
-            mx,
-            my,
-            width,
-            rows,
-            &mut grid,
-        )?;
-        let symbol = Encoded::Matrix {
-            width,
-            height: kept,
-        };
-        decode_pdf417(symbol, &grid, out)
+        read_pdf417(image, out)
     }
 }
 
