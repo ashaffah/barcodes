@@ -68,33 +68,61 @@
   .meta { color: var(--muted); font-size: 0.85rem; }
   .text { font-family: ui-monospace, Menlo, monospace; word-break: break-all; margin-top: 4px; }
   .none { color: var(--muted); }
-  label.size { display: flex; align-items: center; gap: 8px; font-size: 0.9rem; color: var(--muted); margin-bottom: 12px; }
+  label.size, label.check { display: flex; align-items: center; gap: 8px; font-size: 0.9rem; color: var(--muted); margin-bottom: 12px; }
+  .options { display: flex; flex-wrap: wrap; gap: 4px 16px; }
+  video { width: 100%; height: auto; border-radius: 8px; display: none; background: #000; }
+  video.on { display: block; }
+  button.button {
+    flex: 1 1 140px;
+    padding: 14px 12px;
+    border-radius: 10px;
+    border: none;
+    background: var(--ok);
+    color: #fff;
+    font: inherit;
+    font-weight: 600;
+  }
+  button.button.stop { background: #cf222e; }
+  .hint { color: var(--muted); font-size: 0.85rem; margin: -8px 0 12px; }
+  .found { animation: flash 0.6s ease-out; }
+  @keyframes flash { from { background: color-mix(in srgb, var(--ok) 25%, transparent); } to { background: transparent; } }
 </style>
 </head>
 <body>
 <main>
   <h1>Barcode scan test</h1>
-  <p class="lead">Take or pick a photo of a barcode. The image is converted to grayscale here and decoded on the server by the <code>barcodes</code> crate.</p>
+  <p class="lead">Point the live camera at a barcode, or take or pick a photo. Images are converted to grayscale here and decoded on the server by the <code>barcodes</code> crate.</p>
   <div class="buttons">
+    <button class="button" id="live">Live camera</button>
     <label class="button">Take photo<input id="camera" type="file" accept="image/*" capture="environment"></label>
     <label class="button secondary">Choose image<input id="library" type="file" accept="image/*"></label>
   </div>
-  <label class="size">Longest side
-    <select id="size">
-      <option value="800">800 px</option>
-      <option value="1200">1200 px</option>
-      <option value="1600" selected>1600 px</option>
-      <option value="2400">2400 px</option>
-    </select>
-  </label>
+  <p class="hint" id="liveHint"></p>
+  <div class="options">
+    <label class="size">Longest side
+      <select id="size">
+        <option value="640">640 px</option>
+        <option value="960">960 px</option>
+        <option value="1200">1200 px</option>
+        <option value="1600" selected>1600 px</option>
+        <option value="2400">2400 px</option>
+      </select>
+    </label>
+    <label class="check"><input type="checkbox" id="stopOnFound" checked> Stop camera on a result</label>
+    <label class="check"><input type="checkbox" id="postal"> Postal codes in live mode (slower)</label>
+  </div>
   <div id="status"></div>
   <div class="card" id="results"><div class="none">No image yet.</div></div>
-  <div class="card"><canvas id="preview"></canvas></div>
+  <div class="card"><video id="video" playsinline muted></video><canvas id="preview"></canvas></div>
 </main>
 <script>
 const statusEl = document.getElementById("status");
 const resultsEl = document.getElementById("results");
 const canvas = document.getElementById("preview");
+const video = document.getElementById("video");
+const liveButton = document.getElementById("live");
+const liveHint = document.getElementById("liveHint");
+const sizeSelect = document.getElementById("size");
 
 function escapeHtml(s) {
   return s.replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -113,43 +141,33 @@ async function loadImage(file) {
   });
 }
 
-async function scan(file) {
-  if (!file) return;
-  statusEl.textContent = "Reading image…";
-  resultsEl.innerHTML = "";
-  const img = await loadImage(file);
-  const longest = Number(document.getElementById("size").value);
-  const scale = Math.min(1, longest / Math.max(img.width, img.height));
-  const w = Math.round(img.width * scale), h = Math.round(img.height * scale);
+// Draws `source` (an image, bitmap or video) scaled to the chosen longest
+// side and returns its grayscale pixels.
+function grayFrom(source, srcW, srcH, longest) {
+  const scale = Math.min(1, longest / Math.max(srcW, srcH));
+  const w = Math.round(srcW * scale), h = Math.round(srcH * scale);
   canvas.width = w;
   canvas.height = h;
   const ctx = canvas.getContext("2d", { willReadFrequently: true });
-  ctx.drawImage(img, 0, 0, w, h);
+  ctx.drawImage(source, 0, 0, w, h);
   const rgba = ctx.getImageData(0, 0, w, h).data;
   const gray = new Uint8Array(w * h);
   for (let i = 0, j = 0; i < gray.length; i++, j += 4) {
     gray[i] = (rgba[j] * 77 + rgba[j + 1] * 150 + rgba[j + 2] * 29) >> 8;
   }
-  statusEl.textContent = `Decoding ${w}×${h}…`;
-  const started = performance.now();
-  let reply;
-  try {
-    const res = await fetch("/decode", {
-      method: "POST",
-      headers: { "Content-Type": "application/octet-stream", "X-Width": String(w), "X-Height": String(h) },
-      body: gray,
-    });
-    reply = await res.json();
-  } catch (e) {
-    statusEl.textContent = "Request failed: " + e;
-    return;
-  }
-  const roundTrip = Math.round(performance.now() - started);
-  if (reply.error) {
-    statusEl.textContent = "Server: " + reply.error;
-    return;
-  }
-  statusEl.textContent = `${w}×${h}, decoded in ${reply.ms} ms on the server (${roundTrip} ms round trip).`;
+  return { gray, w, h };
+}
+
+async function postGray({ gray, w, h }, query) {
+  const res = await fetch("/decode" + query, {
+    method: "POST",
+    headers: { "Content-Type": "application/octet-stream", "X-Width": String(w), "X-Height": String(h) },
+    body: gray,
+  });
+  return await res.json();
+}
+
+function showResults(reply, flash) {
   if (!reply.results.length) {
     resultsEl.innerHTML = '<div class="none">No barcode found.</div>';
     return;
@@ -160,12 +178,117 @@ async function scan(file) {
       <div class="meta">${escapeHtml(r.identifier)} · ${r.ms} ms</div>
       <div class="text">${escapeHtml(r.text)}</div>
     </div>`).join("");
+  if (flash) {
+    resultsEl.classList.remove("found");
+    void resultsEl.offsetWidth;
+    resultsEl.classList.add("found");
+  }
+}
+
+async function scan(file) {
+  if (!file) return;
+  stopLive();
+  statusEl.textContent = "Reading image…";
+  resultsEl.innerHTML = "";
+  const img = await loadImage(file);
+  const frame = grayFrom(img, img.width, img.height, Number(sizeSelect.value));
+  statusEl.textContent = `Decoding ${frame.w}×${frame.h}…`;
+  const started = performance.now();
+  let reply;
+  try {
+    reply = await postGray(frame, "");
+  } catch (e) {
+    statusEl.textContent = "Request failed: " + e;
+    return;
+  }
+  if (reply.error) {
+    statusEl.textContent = "Server: " + reply.error;
+    return;
+  }
+  const roundTrip = Math.round(performance.now() - started);
+  statusEl.textContent = `${frame.w}×${frame.h}, decoded in ${reply.ms} ms on the server (${roundTrip} ms round trip).`;
+  showResults(reply, true);
 }
 
 for (const id of ["camera", "library"]) {
   const input = document.getElementById(id);
   input.addEventListener("change", () => { scan(input.files[0]); input.value = ""; });
 }
+
+// Live camera: one frame at a time is sent, the next once the reply is in.
+let stream = null;
+
+if (!window.isSecureContext || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+  liveHint.textContent = "This browser offers the camera only on https pages. On the computer, also run: python3 examples/scan_server_tls.py, then open the https address it prints.";
+}
+
+async function startLive() {
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    statusEl.textContent = "This browser offers no camera here (try the https address from scan_server_tls.py).";
+    return;
+  }
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: { ideal: "environment" }, width: { ideal: 1920 }, height: { ideal: 1080 } },
+      audio: false,
+    });
+  } catch (e) {
+    statusEl.textContent = "Camera not available: " + e.message;
+    return;
+  }
+  video.srcObject = stream;
+  await video.play();
+  video.classList.add("on");
+  canvas.style.display = "none";
+  liveButton.textContent = "Stop camera";
+  liveButton.classList.add("stop");
+  resultsEl.innerHTML = '<div class="none">Looking for a barcode…</div>';
+  liveLoop();
+}
+
+function stopLive() {
+  if (!stream) return;
+  for (const t of stream.getTracks()) t.stop();
+  stream = null;
+  video.classList.remove("on");
+  canvas.style.display = "";
+  liveButton.textContent = "Live camera";
+  liveButton.classList.remove("stop");
+}
+
+async function liveLoop() {
+  let frames = 0;
+  const since = performance.now();
+  while (stream) {
+    if (!video.videoWidth) {
+      await new Promise(r => setTimeout(r, 100));
+      continue;
+    }
+    const frame = grayFrom(video, video.videoWidth, video.videoHeight, Number(sizeSelect.value));
+    const postal = document.getElementById("postal").checked ? "" : "&postal=0";
+    let reply;
+    try {
+      reply = await postGray(frame, "?first=1" + postal);
+    } catch (e) {
+      statusEl.textContent = "Request failed: " + e;
+      await new Promise(r => setTimeout(r, 500));
+      continue;
+    }
+    frames++;
+    const fps = (frames * 1000 / (performance.now() - since)).toFixed(1);
+    statusEl.textContent = `Live ${frame.w}×${frame.h}, ${reply.ms} ms per frame on the server, ${fps} frames/s.`;
+    if (reply.results && reply.results.length) {
+      showResults(reply, true);
+      if (document.getElementById("stopOnFound").checked) {
+        stopLive();
+        canvas.style.display = "";
+        break;
+      }
+    }
+  }
+}
+
+liveButton.addEventListener("click", () => (stream ? stopLive() : startLive()));
 </script>
 </body>
 </html>

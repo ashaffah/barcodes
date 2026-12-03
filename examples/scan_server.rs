@@ -2,10 +2,16 @@
 //!
 //! Run it with `cargo run --release --example scan_server` and open the
 //! printed address on a phone in the same network. The page takes a photo
-//! (or picks one), draws it into a canvas, converts it to grayscale in the
-//! browser and posts the raw pixels here; every symbology's
-//! `ImageDecoder` is tried and the results are shown. The browser does the
-//! JPEG or HEIC decoding, so the server needs no image library.
+//! (or picks one), or reads frames from the live camera, draws them into a
+//! canvas, converts them to grayscale in the browser and posts the raw
+//! pixels here; the symbologies' `ImageDecoder`s are tried and the results
+//! are shown. The browser does the JPEG or HEIC decoding, so the server
+//! needs no image library.
+//!
+//! Some browsers allow the live camera only on https pages (or localhost);
+//! the page says so when the camera is not available. Then run
+//! `python3 examples/scan_server_tls.py` as well and open the https address
+//! it prints.
 //!
 //! An optional argument sets the port (default 8080).
 
@@ -78,8 +84,11 @@ fn json_string(s: &str) -> String {
     out
 }
 
-/// Tries every reader on the grayscale pixels; returns the JSON reply.
-fn decode_all(pixels: &[u8], width: usize, height: usize) -> String {
+/// Tries the readers on the grayscale pixels; returns the JSON reply. With
+/// `first`, stops at the first symbol found (for camera frames); without
+/// `postal`, skips the 4-state postal readers, the slowest when nothing is
+/// there.
+fn decode_all(pixels: &[u8], width: usize, height: usize, first: bool, postal: bool) -> String {
     let Some(image) = ImageView::new(pixels, width, height) else {
         return r#"{"error":"bad image size"}"#.to_string();
     };
@@ -87,6 +96,12 @@ fn decode_all(pixels: &[u8], width: usize, height: usize) -> String {
     let mut out = vec![0u8; 8192];
     let total = Instant::now();
     for (name, read) in readers() {
+        if !postal && (name == "USPS IMb" || name == "Royal Mail RM4SCC") {
+            continue;
+        }
+        if first && !found.is_empty() {
+            break;
+        }
         let start = Instant::now();
         if let Ok(d) = read(&image, &mut out) {
             let data = &out[..d.len];
@@ -148,7 +163,10 @@ fn handle(stream: TcpStream) -> std::io::Result<()> {
             "text/html; charset=utf-8",
             PAGE.as_bytes(),
         ),
-        ("POST", "/decode") => {
+        ("POST", p) if p == "/decode" || p.starts_with("/decode?") => {
+            let query = p.split_once('?').map_or("", |(_, q)| q);
+            let flag = |name: &str| query.split('&').any(|kv| kv == format!("{name}=1"));
+            let (first, postal) = (flag("first"), !query.split('&').any(|kv| kv == "postal=0"));
             if width == 0 || height == 0 || width * height > MAX_PIXELS || length != width * height
             {
                 return respond(
@@ -160,8 +178,10 @@ fn handle(stream: TcpStream) -> std::io::Result<()> {
             }
             let mut pixels = vec![0u8; length];
             reader.read_exact(&mut pixels)?;
-            let reply = decode_all(&pixels, width, height);
-            println!("{width}x{height}: {reply}");
+            let reply = decode_all(&pixels, width, height, first, postal);
+            if !first || !reply.contains("\"results\":[]") {
+                println!("{width}x{height}: {reply}");
+            }
             respond(&mut stream, "200 OK", "application/json", reply.as_bytes())
         }
         _ => respond(&mut stream, "404 Not Found", "text/plain", b"not found"),
