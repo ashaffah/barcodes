@@ -1,4 +1,4 @@
-//! Image rendering for [`BarcodeOutput`] and [`QrCode`].
+//! Image rendering for [`BarcodeOutput`] and [`QrCode`](crate::twod::qrcode::QrCode).
 //!
 //! This module is only available when the `image` feature is enabled.
 //!
@@ -8,6 +8,7 @@
 
 use image::{GrayImage, Luma};
 
+use super::svg::{LINEAR_QUIET_MODULES, MATRIX_QUIET_MODULES};
 use super::types::{BarcodeOutput, LinearBarcode, MatrixBarcode};
 
 const WHITE: Luma<u8> = Luma([255u8]);
@@ -16,10 +17,11 @@ const BLACK: Luma<u8> = Luma([0u8]);
 impl BarcodeOutput {
     /// Render this barcode as a grayscale image buffer.
     ///
-    /// For linear barcodes each bar module is `bar_width` pixels wide and the
-    /// height is taken from [`LinearBarcode::height`].  For matrix barcodes each
-    /// module is rendered as a `module_size` × `module_size` pixel square.
-    /// A quiet zone is added on every side.
+    /// For linear barcodes each bar module is `module_size` pixels wide and the
+    /// height is taken from [`LinearBarcode::height`] (in modules). For matrix
+    /// barcodes each module is rendered as a `module_size` × `module_size`
+    /// pixel square. The quiet zone on every side is 11 modules for linear and
+    /// 4 modules for matrix barcodes, the same as the SVG output.
     ///
     /// # Example
     ///
@@ -42,7 +44,7 @@ impl BarcodeOutput {
 }
 
 fn render_linear_image(lb: &LinearBarcode, module_size: u32) -> GrayImage {
-    let quiet = 10 * module_size;
+    let quiet = LINEAR_QUIET_MODULES * module_size;
     let width = lb.bars.len() as u32 * module_size + 2 * quiet;
     let height = lb.height * module_size + 2 * quiet;
 
@@ -62,7 +64,7 @@ fn render_linear_image(lb: &LinearBarcode, module_size: u32) -> GrayImage {
 }
 
 fn render_matrix_image(mb: &MatrixBarcode, module_size: u32) -> GrayImage {
-    let quiet = 4 * module_size;
+    let quiet = MATRIX_QUIET_MODULES * module_size;
     let width = mb.width as u32 * module_size + 2 * quiet;
     let height = mb.height as u32 * module_size + 2 * quiet;
 
@@ -106,9 +108,9 @@ mod tests {
         let module_size: u32 = 2;
         let img = output.to_image(module_size);
 
-        // quiet zone = 10 * module_size = 20
-        let expected_width = 3 * module_size + 2 * 10 * module_size; // 6 + 40 = 46
-        let expected_height = 10 * module_size + 2 * 10 * module_size; // 20 + 40 = 60
+        // Quiet zone: 11 modules of 2 px on each side.
+        let expected_width = 3 * module_size + 2 * 11 * module_size;
+        let expected_height = 10 * module_size + 2 * 11 * module_size;
         assert_eq!(img.width(), expected_width);
         assert_eq!(img.height(), expected_height);
     }
@@ -144,7 +146,7 @@ mod tests {
         let module_size: u32 = 1;
         let img = output.to_image(module_size);
 
-        let quiet = 10 * module_size;
+        let quiet = LINEAR_QUIET_MODULES * module_size;
         assert_eq!(*img.get_pixel(quiet, quiet), Luma([0u8]));
     }
 
@@ -160,7 +162,7 @@ mod tests {
         let module_size: u32 = 2;
         let img = output.to_image(module_size);
 
-        let quiet = 10 * module_size;
+        let quiet = LINEAR_QUIET_MODULES * module_size;
         // First module (light) should be white at (quiet, quiet).
         assert_eq!(*img.get_pixel(quiet, quiet), Luma([255u8]));
         // Second module (dark) should be black.
@@ -218,7 +220,7 @@ mod tests {
         let module_size: u32 = 1;
         let img = output.to_image(module_size);
 
-        let quiet = 4 * module_size;
+        let quiet = MATRIX_QUIET_MODULES * module_size;
         assert_eq!(*img.get_pixel(quiet, quiet), Luma([0u8]));
     }
 
@@ -234,7 +236,7 @@ mod tests {
         let module_size: u32 = 2;
         let img = output.to_image(module_size);
 
-        let quiet = 4 * module_size;
+        let quiet = MATRIX_QUIET_MODULES * module_size;
         // Second column, first row → light module, should be white.
         assert_eq!(*img.get_pixel(quiet + module_size, quiet), Luma([255u8]));
     }
@@ -252,7 +254,7 @@ mod tests {
         let module_size: u32 = 3;
         let img = output.to_image(module_size);
 
-        let quiet = 4 * module_size;
+        let quiet = MATRIX_QUIET_MODULES * module_size;
         let x_start = quiet + module_size;
         let y_start = quiet + module_size;
         for dx in 0..module_size {

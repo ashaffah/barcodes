@@ -6,58 +6,32 @@
 //! Application Identifiers (AIs) are parsed from parenthesized input such as:
 //! `"(01)12345678901231(10)ABC123"`
 //!
-//! Variable-length AIs are terminated by inserting an FNC1 separator.
+//! Variable-length AIs are terminated by inserting an FNC1 separator. Subsets
+//! are chosen as for [`Code128`](crate::linear::code128::Code128), so runs of
+//! digits use subset C.
 //!
 //! # Structure
 //!
 //! ```text
-//! Start-B  FNC1  [AI data]  [FNC1 separator]  [AI data...]  Check  Stop
+//! Start  FNC1  [AI data]  [FNC1 separator]  [AI data...]  Check  Stop
 //! ```
 #![forbid(unsafe_code)]
 
+use super::element_string::{self, AiSegment, MAX_SEGMENTS, parse_parenthesized};
 use crate::common::{errors::EncodeError, traits::BarcodeEncoder, types::Encoded};
-use crate::linear::code128::{FNC1, MAX_SYMBOLS, START_B, STOP, compute_check, symbols_to_bars};
-
-/// Maximum number of AI segments supported in a single symbol.
-const MAX_SEGMENTS: usize = 32;
-
-// ---- AI definitions --------------------------------------------------------
-
-/// Returns `true` if the given AI has a fixed length (no FNC1 separator needed).
-///
-/// Based on GS1 General Specifications fixed-length AIs.
-fn is_fixed_length_ai(ai: &str) -> bool {
-    matches!(
-        ai,
-        "00" | "01"
-            | "02"
-            | "03"
-            | "04"
-            | "11"
-            | "12"
-            | "13"
-            | "14"
-            | "15"
-            | "16"
-            | "17"
-            | "18"
-            | "19"
-            | "20"
-            | "31"
-            | "32"
-            | "33"
-            | "34"
-            | "35"
-            | "36"
-            | "41"
-    )
-}
+use crate::linear::code128::{
+    MAX_DATA, MAX_SYMBOLS, STOP, compute_check, encode_data, symbols_to_bars,
+};
 
 // ---- Public encoder --------------------------------------------------------
 
 /// GS1-128 barcode encoder.
 ///
-/// Accepts parenthesized AI format such as `"(01)12345678901231(10)ABC123"`.
+/// [`BarcodeEncoder::encode_into`] accepts parenthesized input such as
+/// `"(01)12345678901231(10)ABC123"`; [`Gs1_128::encode_segments_into`] takes
+/// segments directly. Each AI must be known, predefined-length AIs must have
+/// exactly their data length, and data must be printable ASCII, the same rules
+/// as the GS1 2D encoders.
 ///
 /// # Example
 ///
@@ -73,6 +47,25 @@ fn is_fixed_length_ai(ai: &str) -> bool {
 /// ```
 pub struct Gs1_128;
 
+impl Gs1_128 {
+    /// Encodes `segments` into a GS1-128 symbol written to `buf`.
+    ///
+    /// # Errors
+    ///
+    /// - [`EncodeError::InvalidInput`] for an unknown AI, empty data, or
+    ///   predefined-length data of the wrong length.
+    /// - [`EncodeError::InvalidCharacter`] for data outside printable ASCII.
+    /// - [`EncodeError::DataTooLong`] if the data needs too many symbols.
+    /// - [`EncodeError::BufferTooSmall`] if `buf` is smaller than the symbol.
+    pub fn encode_segments_into(
+        segments: &[AiSegment<'_>],
+        buf: &mut [bool],
+    ) -> Result<Encoded, EncodeError> {
+        let len = build_barcode(segments, buf)?;
+        Ok(Encoded::Linear { len, height: 50 })
+    }
+}
+
 impl BarcodeEncoder for Gs1_128 {
     type Input = str;
 
@@ -82,10 +75,8 @@ impl BarcodeEncoder for Gs1_128 {
         }
 
         let mut segments = [AiSegment { ai: "", data: "" }; MAX_SEGMENTS];
-        let count = parse_gs1(input.trim(), &mut segments)?;
-        let len = build_barcode(&segments[..count], buf)?;
-
-        Ok(Encoded::Linear { len, height: 50 })
+        let count = parse_parenthesized(input.trim(), &mut segments)?;
+        Self::encode_segments_into(&segments[..count], buf)
     }
 
     fn symbology_name() -> &'static str {
@@ -93,119 +84,29 @@ impl BarcodeEncoder for Gs1_128 {
     }
 }
 
-// ---- Types -----------------------------------------------------------------
-
-/// An (AI, data) pair borrowing slices of the input string — no allocation.
-#[derive(Clone, Copy)]
-struct AiSegment<'a> {
-    ai: &'a str,
-    data: &'a str,
-}
-
 // ---- Helpers ---------------------------------------------------------------
 
-/// Parse parenthesized AI format into `out`, returning the number of segments.
-fn parse_gs1<'a>(
-    input: &'a str,
-    out: &mut [AiSegment<'a>; MAX_SEGMENTS],
-) -> Result<usize, EncodeError> {
-    let bytes = input.as_bytes();
-    let mut pos = 0;
-    let mut count = 0;
-
-    while pos < bytes.len() {
-        if bytes[pos] != b'(' {
-            return Err(EncodeError::InvalidInput("expected '(' at start of AI"));
-        }
-        pos += 1; // skip '('
-
-        // Read AI digits until ')'
-        let ai_start = pos;
-        while pos < bytes.len() && bytes[pos] != b')' {
-            if !bytes[pos].is_ascii_digit() {
-                return Err(EncodeError::InvalidInput("AI must contain only digits"));
-            }
-            pos += 1;
-        }
-        if pos >= bytes.len() {
-            return Err(EncodeError::InvalidInput(
-                "unclosed '(' in AI specification",
-            ));
-        }
-        let ai = &input[ai_start..pos];
-        pos += 1; // skip ')'
-
-        // Read data until next '(' or end of string
-        let data_start = pos;
-        while pos < bytes.len() && bytes[pos] != b'(' {
-            pos += 1;
-        }
-        let data = &input[data_start..pos];
-
-        if data.is_empty() {
-            return Err(EncodeError::InvalidInput("AI has no data"));
-        }
-
-        if count >= MAX_SEGMENTS {
-            return Err(EncodeError::DataTooLong);
-        }
-        out[count] = AiSegment { ai, data };
-        count += 1;
-    }
-
-    if count == 0 {
-        return Err(EncodeError::InvalidInput("no valid AIs found in input"));
-    }
-
-    Ok(count)
-}
-
 /// Build the Code 128 symbol sequence for a GS1-128 barcode, writing bars into `buf`.
-///
-/// The whole message is encoded in Code Set B with a leading FNC1 (the GS1
-/// indicator) and FNC1 separators after variable-length AIs.  Code B encodes
-/// every AI and data byte consistently, so the symbol decodes correctly (Code C
-/// numeric compaction is intentionally not used to avoid mode-switch errors).
 fn build_barcode(segments: &[AiSegment], buf: &mut [bool]) -> Result<usize, EncodeError> {
     let mut symbols = [0u8; MAX_SYMBOLS];
-    let mut n = 0;
-    macro_rules! push {
-        ($v:expr) => {{
-            if n >= MAX_SYMBOLS {
-                return Err(EncodeError::DataTooLong);
-            }
-            symbols[n] = $v;
-            n += 1;
-        }};
-    }
-
-    // Start Code B, then FNC1 to mark the symbol as GS1.
-    push!(START_B);
-    push!(FNC1);
-
-    for (i, seg) in segments.iter().enumerate() {
-        // AI digits, then data — all as Code B values.
-        for byte in seg.ai.bytes() {
-            push!(byte - 0x20);
-        }
-        for &byte in seg.data.as_bytes() {
-            if (0x20..=0x7E).contains(&byte) {
-                push!(byte - 0x20);
-            }
-        }
-
-        // FNC1 separator after a variable-length AI (not after the last one).
-        if i + 1 < segments.len() && !is_fixed_length_ai(seg.ai) {
-            push!(FNC1);
-        }
-    }
+    let mut n = data_symbols(segments, &mut symbols[..MAX_SYMBOLS - 2])?;
 
     // Check symbol, then stop.
-    let check = compute_check(&symbols[..n]);
-    push!(check);
-    push!(STOP);
+    symbols[n] = compute_check(&symbols[..n]);
+    n += 1;
+    symbols[n] = STOP;
+    n += 1;
 
     symbols_to_bars(&symbols[..n], buf)
+}
+
+/// Start code and data symbol values: the element string (GS after
+/// variable-length AIs, except the last) with a leading FNC1, the GS1
+/// indicator, and each GS as FNC1.
+fn data_symbols(segments: &[AiSegment], out: &mut [u8]) -> Result<usize, EncodeError> {
+    let mut text = [0u8; MAX_DATA];
+    let text = element_string::encode_element_string(segments, &mut text)?;
+    encode_data(text, true, true, out)
 }
 
 // ---- Tests -----------------------------------------------------------------
@@ -224,7 +125,7 @@ mod tests {
 
     fn parse(input: &str) -> ([AiSegment<'_>; MAX_SEGMENTS], usize) {
         let mut segs = [AiSegment { ai: "", data: "" }; MAX_SEGMENTS];
-        let n = parse_gs1(input, &mut segs).unwrap();
+        let n = parse_parenthesized(input, &mut segs).unwrap();
         (segs, n)
     }
 
@@ -281,11 +182,80 @@ mod tests {
         assert!(svg.starts_with("<svg "));
     }
 
+    /// Data symbol values (start code first, check and stop excluded).
+    fn symbols(input: &str, out: &mut [u8; MAX_SYMBOLS]) -> usize {
+        let (segs, n) = parse(input);
+        data_symbols(&segs[..n], out).unwrap()
+    }
+
     #[test]
-    fn test_fixed_length_ai() {
-        assert!(is_fixed_length_ai("01"));
-        assert!(is_fixed_length_ai("02"));
-        assert!(!is_fixed_length_ai("10"));
-        assert!(!is_fixed_length_ai("21"));
+    fn test_no_fnc1_after_predefined_length_ai() {
+        // (3103) and (410) are predefined length by their first two digits, so
+        // only the leading FNC1 (102) appears; a variable-length AI that is not
+        // last adds one.
+        let fnc1s = |input: &str| {
+            let mut out = [0u8; MAX_SYMBOLS];
+            let n = symbols(input, &mut out);
+            out[1..n].iter().filter(|&&v| v == 102).count()
+        };
+        assert_eq!(fnc1s("(3103)000123(17)291031"), 1);
+        assert_eq!(fnc1s("(410)1234567890128(17)291031"), 1);
+        assert_eq!(fnc1s("(10)AB(17)291031"), 2);
+    }
+
+    #[test]
+    fn test_digits_use_subset_c() {
+        // Start C (105), FNC1, then 01 12 34 56 78 90 12 31 as digit pairs.
+        let mut out = [0u8; MAX_SYMBOLS];
+        let n = symbols("(01)12345678901231", &mut out);
+        assert_eq!(&out[..n], &[105, 102, 1, 12, 34, 56, 78, 90, 12, 31]);
+    }
+
+    #[test]
+    fn test_rejects_characters_outside_code_set_b() {
+        let mut buf = [false; 2048];
+        assert_eq!(
+            Gs1_128::encode_into("(10)AB\u{e9}C", &mut buf),
+            Err(EncodeError::InvalidCharacter('\u{e9}'))
+        );
+        assert_eq!(
+            Gs1_128::encode_into("(10)A\tB", &mut buf),
+            Err(EncodeError::InvalidCharacter('\t'))
+        );
+    }
+
+    #[test]
+    fn test_rejects_unknown_ai_and_wrong_fixed_length() {
+        let mut buf = [false; 2048];
+        assert_eq!(
+            Gs1_128::encode_into("(05)123", &mut buf),
+            Err(EncodeError::InvalidInput("unknown AI"))
+        );
+        assert_eq!(
+            Gs1_128::encode_into("(01)1234", &mut buf),
+            Err(EncodeError::InvalidInput(
+                "AI data does not match its fixed length"
+            ))
+        );
+    }
+
+    #[test]
+    fn test_segments_match_parenthesized() {
+        let mut a = [false; 2048];
+        let mut b = [false; 2048];
+        let ra = Gs1_128::encode_into("(01)12345678901231(10)ABC", &mut a).unwrap();
+        let segs = [
+            AiSegment {
+                ai: "01",
+                data: "12345678901231",
+            },
+            AiSegment {
+                ai: "10",
+                data: "ABC",
+            },
+        ];
+        let rb = Gs1_128::encode_segments_into(&segs, &mut b).unwrap();
+        assert_eq!(ra, rb);
+        assert_eq!(a, b);
     }
 }

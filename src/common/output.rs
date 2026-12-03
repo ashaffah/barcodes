@@ -10,11 +10,12 @@ use super::types::BarcodeOutput;
 impl BarcodeOutput {
     /// Render this barcode as an SVG string.
     ///
-    /// For linear barcodes the default bar width is 2 px and the height is
-    /// determined by [`LinearBarcode::height`](super::types::LinearBarcode).
-    /// For matrix barcodes each module is rendered as a 4 × 4 px square.  A
-    /// quiet zone is added on every side.  Linear barcodes with a `text` label
-    /// render it centered beneath the bars.
+    /// For linear barcodes a module is 2 px wide and the bars are
+    /// [`LinearBarcode::height`](super::types::LinearBarcode) modules high. For
+    /// matrix barcodes each module is rendered as a 4 × 4 px square. The quiet
+    /// zone on every side is 11 modules for linear and 4 modules for matrix
+    /// barcodes. Linear barcodes with a `text` label render it centered beneath
+    /// the bars.
     ///
     /// This is a thin `alloc` wrapper over the allocation-free writers in
     /// [`crate::common::svg`].
@@ -42,7 +43,8 @@ impl BarcodeOutput {
                 for row in &mb.modules {
                     debug_assert_eq!(row.len(), mb.width);
                 }
-                let _ = write_matrix(&mut out, mb);
+                let modules = mb.modules.concat();
+                let _ = svg::write_matrix(&modules, mb.width, &mut out);
             }
         }
         out
@@ -51,11 +53,11 @@ impl BarcodeOutput {
 
 /// Append a centered caption to a linear SVG (before the closing `</svg>`).
 fn write_caption(out: &mut String, bars: &[bool], height: u32, text: &str) -> core::fmt::Result {
-    const BAR_WIDTH: u32 = 2;
-    const QUIET: u32 = 10;
-    let total_width = bars.len() as u32 * BAR_WIDTH + 2 * QUIET;
-    let total_height = height + 2 * QUIET;
-    let text_y = total_height - 2;
+    let quiet = svg::LINEAR_QUIET_MODULES * svg::BAR_WIDTH;
+    let total_width = bars.len() as u32 * svg::BAR_WIDTH + 2 * quiet;
+    let total_height = height * svg::BAR_WIDTH + 2 * quiet;
+    // Baseline inside the bottom quiet zone, clear of the bars.
+    let text_y = total_height - 6;
     // Re-open by trimming the closing tag written by `write_linear`.
     let closing = "</svg>";
     if out.ends_with(closing) {
@@ -66,30 +68,4 @@ fn write_caption(out: &mut String, bars: &[bool], height: u32, text: &str) -> co
         r#"<text x="{}" y="{text_y}" font-family="monospace" font-size="12" text-anchor="middle" fill="black">{text}</text></svg>"#,
         total_width / 2,
     )
-}
-
-fn write_matrix(out: &mut String, mb: &super::types::MatrixBarcode) -> core::fmt::Result {
-    // Flatten the row-major grid into a contiguous slice-free walk.
-    const MODULE_SIZE: usize = 4;
-    const QUIET: usize = 4 * MODULE_SIZE;
-    let px_width = mb.width * MODULE_SIZE + 2 * QUIET;
-    let px_height = mb.height * MODULE_SIZE + 2 * QUIET;
-
-    write!(
-        out,
-        r#"<svg xmlns="http://www.w3.org/2000/svg" width="{px_width}" height="{px_height}" viewBox="0 0 {px_width} {px_height}"><rect width="{px_width}" height="{px_height}" fill="white"/>"#,
-    )?;
-    for (row_idx, row) in mb.modules.iter().enumerate() {
-        for (col_idx, &dark) in row.iter().enumerate() {
-            if dark {
-                let x = QUIET + col_idx * MODULE_SIZE;
-                let y = QUIET + row_idx * MODULE_SIZE;
-                write!(
-                    out,
-                    r#"<rect x="{x}" y="{y}" width="{MODULE_SIZE}" height="{MODULE_SIZE}" fill="black"/>"#,
-                )?;
-            }
-        }
-    }
-    out.write_str("</svg>")
 }

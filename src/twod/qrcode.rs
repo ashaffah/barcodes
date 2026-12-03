@@ -12,6 +12,7 @@ use core::convert::TryFrom;
 use alloc::{format, string::String};
 
 use crate::common::{errors::EncodeError, traits::BarcodeEncoder, types::Encoded};
+use crate::gs1::element_string::{self, AiSegment, GS, MAX_SEGMENTS, parse_parenthesized};
 
 /*---- QrCode functionality ----*/
 
@@ -22,14 +23,14 @@ use crate::common::{errors::EncodeError, traits::BarcodeEncoder, types::Encoded}
 ///
 /// # Creation
 ///
-/// - High-level: Use [`encode_text`] or [`encode_binary`].
-/// - Mid-level: Use [`encode_segments_to_codewords`] and [`encode_codewords`].
-/// - Low-level: Directly construct with [`encode_codewords`].
+/// - High-level: Use [`encode_text`](QrCode::encode_text) or [`encode_binary`](QrCode::encode_binary).
+/// - Mid-level: Use [`encode_segments_to_codewords`](QrCode::encode_segments_to_codewords) and [`encode_codewords`](QrCode::encode_codewords).
+/// - Low-level: Directly construct with [`encode_codewords`](QrCode::encode_codewords).
 ///
 /// # Example
 ///
 /// ```rust
-/// use barcodes::qrcode::{QrCode, QrCodeEcc, Version, EncodeTextOptions};
+/// use barcodes::twod::qrcode::{QrCode, QrCodeEcc, Version, EncodeTextOptions};
 ///
 /// let mut outbuffer = vec![0u8; Version::MAX.buffer_len()];
 /// let mut tempbuffer = vec![0u8; Version::MAX.buffer_len()];
@@ -79,8 +80,8 @@ impl<'a> QrCode<'a> {
     /// # Parameters
     ///
     /// - `text`: The text to encode.
-    /// - `tempbuffer`: Temporary buffer, at least [`Version::MAX.buffer_len`] bytes.
-    /// - `outbuffer`: Output buffer, at least [`Version::MAX.buffer_len`] bytes.
+    /// - `tempbuffer`: Temporary buffer, at least [`Version::MAX.buffer_len()`](Version::buffer_len) bytes.
+    /// - `outbuffer`: Output buffer, at least [`Version::MAX.buffer_len()`](Version::buffer_len) bytes.
     /// - `options`: Encoding options including error correction level, version range, mask, and boost flag.
     ///
     /// # Returns
@@ -90,7 +91,7 @@ impl<'a> QrCode<'a> {
     /// # Example
     ///
     /// ```rust
-    /// use barcodes::qrcode::{QrCode, QrCodeEcc, Version, EncodeTextOptions};
+    /// use barcodes::twod::qrcode::{QrCode, QrCodeEcc, Version, EncodeTextOptions};
     ///
     /// let mut outbuffer = vec![0u8; Version::MAX.buffer_len()];
     /// let mut tempbuffer = vec![0u8; Version::MAX.buffer_len()];
@@ -172,14 +173,14 @@ impl<'a> QrCode<'a> {
 
     /// Encodes binary data into a QR code.
     ///
-    /// Similar to [`encode_text`], but for arbitrary byte data. The input data must fit within the
+    /// Similar to [`encode_text`](Self::encode_text), but for arbitrary byte data. The input data must fit within the
     /// specified version range and error correction level.
     ///
     /// # Parameters
     ///
     /// - `dataandtempbuffer`: Buffer containing data (first `datalen` bytes) and temporary space.
     /// - `datalen`: Length of the data to encode.
-    /// - `outbuffer`: Output buffer, at least [`Version::MAX.buffer_len`] bytes.
+    /// - `outbuffer`: Output buffer, at least [`Version::MAX.buffer_len()`](Version::buffer_len) bytes.
     /// - `options`: Encoding options including error correction level, version range, mask, and boost flag.
     ///
     /// # Returns
@@ -236,11 +237,29 @@ impl<'a> QrCode<'a> {
     pub fn encode_segments_to_codewords(
         segs: &[QrSegment],
         outbuffer: &'a mut [u8],
-        mut ecl: QrCodeEcc,
+        ecl: QrCodeEcc,
         minversion: Version,
         maxversion: Version,
         boostecl: bool,
     ) -> Result<(usize, QrCodeEcc, Version), DataTooLong> {
+        Self::segments_to_codewords(
+            segs, outbuffer, ecl, minversion, maxversion, boostecl, false,
+        )
+    }
+
+    /// [`encode_segments_to_codewords`](Self::encode_segments_to_codewords),
+    /// optionally preceded by the FNC1 in first position mode indicator that
+    /// marks GS1 QR Code (ISO/IEC 18004 mode indicator `0101`, no data).
+    fn segments_to_codewords(
+        segs: &[QrSegment],
+        outbuffer: &'a mut [u8],
+        mut ecl: QrCodeEcc,
+        minversion: Version,
+        maxversion: Version,
+        boostecl: bool,
+        fnc1_first: bool,
+    ) -> Result<(usize, QrCodeEcc, Version), DataTooLong> {
+        let headerbits: usize = if fnc1_first { 4 } else { 0 };
         assert!(minversion <= maxversion, "Invalid value");
         assert!(
             outbuffer.len() >= QrCode::get_num_data_codewords(maxversion, ecl),
@@ -251,7 +270,8 @@ impl<'a> QrCode<'a> {
         let mut version: Version = minversion;
         let datausedbits: usize = loop {
             let datacapacitybits: usize = QrCode::get_num_data_codewords(version, ecl) * 8; // Number of data bits available
-            let dataused: Option<usize> = QrSegment::get_total_bits(segs, version);
+            let dataused: Option<usize> =
+                QrSegment::get_total_bits(segs, version).and_then(|n| n.checked_add(headerbits));
             if dataused.is_some_and(|n| n <= datacapacitybits) {
                 break dataused.unwrap(); // This version number is found to be suitable
             } else if version >= maxversion {
@@ -276,6 +296,9 @@ impl<'a> QrCode<'a> {
         // Concatenate all segments to create the data bit string
         let datacapacitybits: usize = QrCode::get_num_data_codewords(version, ecl) * 8;
         let mut bb = BitBuffer::new(&mut outbuffer[..datacapacitybits / 8]);
+        if fnc1_first {
+            bb.append_bits(0b0101, 4);
+        }
         for seg in segs {
             bb.append_bits(seg.mode.mode_bits(), 4);
             bb.append_bits(
@@ -397,7 +420,7 @@ impl<'a> QrCode<'a> {
     /// # Example
     ///
     /// ```rust
-    /// use barcodes::qrcode::{QrCode, QrCodeEcc, Version, EncodeTextOptions};
+    /// use barcodes::twod::qrcode::{QrCode, QrCodeEcc, Version, EncodeTextOptions};
     ///
     /// let mut outbuffer = vec![0u8; Version::MAX.buffer_len()];
     /// let mut tempbuffer = vec![0u8; Version::MAX.buffer_len()];
@@ -455,7 +478,7 @@ impl<'a> QrCode<'a> {
     /// # Example
     ///
     /// ```rust
-    /// use barcodes::qrcode::{QrCode, QrCodeEcc, Version, EncodeTextOptions};
+    /// use barcodes::twod::qrcode::{QrCode, QrCodeEcc, Version, EncodeTextOptions};
     ///
     /// let mut outbuffer = vec![0u8; Version::MAX.buffer_len()];
     /// let mut tempbuffer = vec![0u8; Version::MAX.buffer_len()];
@@ -608,7 +631,7 @@ impl<'a> QrCode<'a> {
 
     // Creates a QR Code grid with light modules for the given
     // version's size, then marks every function module as dark.
-    fn function_modules_marked(outbuffer: &'a mut [u8], ver: Version) -> Self {
+    pub(crate) fn function_modules_marked(outbuffer: &'a mut [u8], ver: Version) -> Self {
         assert_eq!(outbuffer.len(), ver.buffer_len());
         let parts: (&mut u8, &mut [u8]) = outbuffer.split_first_mut().unwrap();
         let mut result = Self {
@@ -950,7 +973,7 @@ impl<'a> QrCode<'a> {
     // Returns the number of data bits that can be stored in a QR Code of the given version number, after
     // all function modules are excluded. This includes remainder bits, so it might not be a multiple of 8.
     // The result is in the range [208, 29648]. This could be implemented as a 40-entry lookup table.
-    fn get_num_raw_data_modules(ver: Version) -> usize {
+    pub(crate) fn get_num_raw_data_modules(ver: Version) -> usize {
         let ver = usize::from(ver.value());
         let mut result: usize = (16 * ver + 128) * ver + 64;
         if ver >= 2 {
@@ -967,14 +990,14 @@ impl<'a> QrCode<'a> {
     // Returns the number of 8-bit data (i.e. not error correction) codewords contained in any
     // QR Code of the given version number and error correction level, with remainder bits discarded.
     // This stateless pure function could be implemented as a (40*4)-cell lookup table.
-    fn get_num_data_codewords(ver: Version, ecl: QrCodeEcc) -> usize {
+    pub(crate) fn get_num_data_codewords(ver: Version, ecl: QrCodeEcc) -> usize {
         QrCode::get_num_raw_data_modules(ver) / 8
             - QrCode::table_get(&ECC_CODEWORDS_PER_BLOCK, ver, ecl)
                 * QrCode::table_get(&NUM_ERROR_CORRECTION_BLOCKS, ver, ecl)
     }
 
     // Returns an entry from the given table based on the given values.
-    fn table_get(table: &'static [[i8; 41]; 4], ver: Version, ecl: QrCodeEcc) -> usize {
+    pub(crate) fn table_get(table: &'static [[i8; 41]; 4], ver: Version, ecl: QrCodeEcc) -> usize {
         table[ecl.ordinal()][usize::from(ver.value())] as usize
     }
 }
@@ -1009,25 +1032,174 @@ impl BarcodeEncoder for QrCode<'_> {
         )
         .map_err(|_| EncodeError::DataTooLong)?;
 
-        let size = qr.size() as usize;
-        let cells = size * size;
-        if buf.len() < cells {
-            return Err(EncodeError::BufferTooSmall);
-        }
-        for y in 0..qr.size() {
-            for x in 0..qr.size() {
-                buf[y as usize * size + x as usize] = qr.get_module(x, y);
-            }
-        }
-
-        Ok(Encoded::Matrix {
-            width: size,
-            height: size,
-        })
+        write_modules(&qr, buf)
     }
 
     fn symbology_name() -> &'static str {
         "QR Code"
+    }
+}
+
+/// Copies the modules of `qr` into `buf`, row by row.
+fn write_modules(qr: &QrCode<'_>, buf: &mut [bool]) -> Result<Encoded, EncodeError> {
+    let size = qr.size() as usize;
+    let cells = size * size;
+    if buf.len() < cells {
+        return Err(EncodeError::BufferTooSmall);
+    }
+    for y in 0..qr.size() {
+        for x in 0..qr.size() {
+            buf[y as usize * size + x as usize] = qr.get_module(x, y);
+        }
+    }
+
+    Ok(Encoded::Matrix {
+        width: size,
+        height: size,
+    })
+}
+
+/*---- GS1 QR Code ----*/
+
+/// GS1 QR Code encoder (QR Code Model 2 carrying GS1 element strings).
+///
+/// The data starts with the FNC1 in first position mode indicator. The whole
+/// element string goes into one segment: numeric mode if it is all digits,
+/// alphanumeric mode if every character fits (a separator is written as `%`
+/// and a literal `%` as `%%`, as Zint does), otherwise byte mode with GS
+/// (`0x1D`) as the separator, as ZXing does. A reader reports the symbol with
+/// the symbology identifier `]Q3` and transmits separators as GS, so the
+/// scanned text can be read back with
+/// [`parse_element_string`](crate::gs1::parse_element_string).
+///
+/// Uses the same defaults as [`QrCode`]'s [`BarcodeEncoder`] implementation:
+/// ECC Medium (raised when it fits), automatic version and mask.
+///
+/// [`BarcodeEncoder::encode_into`] accepts parenthesized input such as
+/// `"(01)12345678901231(10)ABC123"`; [`Gs1QrCode::encode_segments_into`]
+/// takes segments directly. Each AI must be known, predefined-length AIs
+/// must have exactly their data length, and data must be printable ASCII.
+///
+/// # Example
+///
+/// ```rust
+/// use barcodes::common::traits::BarcodeEncoder;
+/// use barcodes::common::types::Encoded;
+/// use barcodes::twod::qrcode::Gs1QrCode;
+///
+/// let mut buf = [false; 177 * 177];
+/// let Encoded::Matrix { width, .. } =
+///     Gs1QrCode::encode_into("(01)12345678901231(17)291031(10)ABC123", &mut buf).unwrap()
+/// else { unreachable!() };
+/// assert!(width >= 21);
+/// ```
+pub struct Gs1QrCode;
+
+impl Gs1QrCode {
+    /// Encodes `segments` into a GS1 QR Code symbol written to `buf`.
+    ///
+    /// # Errors
+    ///
+    /// - [`EncodeError::InvalidInput`] for an unknown AI, empty data, or
+    ///   predefined-length data of the wrong length.
+    /// - [`EncodeError::InvalidCharacter`] for data outside printable ASCII.
+    /// - [`EncodeError::DataTooLong`] if the data does not fit version 40.
+    /// - [`EncodeError::BufferTooSmall`] if `buf` is smaller than the symbol.
+    pub fn encode_segments_into(
+        segments: &[AiSegment<'_>],
+        buf: &mut [bool],
+    ) -> Result<Encoded, EncodeError> {
+        let mut text = [0u8; Version::MAX.buffer_len()];
+        let mut len = element_string::encode_element_string(segments, &mut text)?.len();
+        let mut outbuffer = [0u8; Version::MAX.buffer_len()];
+        let mut tempbuffer = [0u8; Version::MAX.buffer_len()];
+
+        let raw = &text[..len];
+        let mode = if raw.iter().all(u8::is_ascii_digit) {
+            QrSegmentMode::Numeric
+        } else if raw
+            .iter()
+            .all(|&b| b == GS || ALPHANUMERIC_CHARSET.as_bytes().contains(&b))
+        {
+            len = map_gs1_alphanumeric(&mut text, len)?;
+            QrSegmentMode::Alphanumeric
+        } else {
+            QrSegmentMode::Byte
+        };
+        if QrSegment::calc_buffer_size(mode, len).is_none_or(|n| n > tempbuffer.len()) {
+            return Err(EncodeError::DataTooLong);
+        }
+        // Element strings and the mapped text are ASCII by construction.
+        let text = core::str::from_utf8(&text[..len]).map_err(|_| EncodeError::DataTooLong)?;
+        let seg = match mode {
+            QrSegmentMode::Numeric => QrSegment::make_numeric(text, &mut tempbuffer),
+            QrSegmentMode::Alphanumeric => QrSegment::make_alphanumeric(text, &mut tempbuffer),
+            _ => QrSegment::make_bytes(text.as_bytes()),
+        };
+
+        let (datacodewordslen, ecl, version) = QrCode::segments_to_codewords(
+            &[seg],
+            &mut outbuffer,
+            QrCodeEcc::Medium,
+            Version::MIN,
+            Version::MAX,
+            true,
+            true,
+        )
+        .map_err(|_| EncodeError::DataTooLong)?;
+        let qr = QrCode::encode_codewords(
+            &mut outbuffer,
+            datacodewordslen,
+            &mut tempbuffer,
+            ecl,
+            version,
+            None,
+        );
+        write_modules(&qr, buf)
+    }
+}
+
+/// Rewrites the element string `text[..len]` in place for alphanumeric mode
+/// in FNC1 first position: GS becomes `%` and `%` becomes `%%`. Returns the
+/// new length.
+fn map_gs1_alphanumeric(text: &mut [u8], len: usize) -> Result<usize, EncodeError> {
+    let percents = text[..len].iter().filter(|&&b| b == b'%').count();
+    let newlen = len + percents;
+    if newlen > text.len() {
+        return Err(EncodeError::DataTooLong);
+    }
+    // Walk backwards so unread bytes are never overwritten.
+    let mut j = newlen;
+    for i in (0..len).rev() {
+        match text[i] {
+            b'%' => {
+                text[j - 2..j].copy_from_slice(b"%%");
+                j -= 2;
+            }
+            GS => {
+                text[j - 1] = b'%';
+                j -= 1;
+            }
+            b => {
+                text[j - 1] = b;
+                j -= 1;
+            }
+        }
+    }
+    Ok(newlen)
+}
+
+impl BarcodeEncoder for Gs1QrCode {
+    type Input = str;
+
+    fn encode_into(input: &str, buf: &mut [bool]) -> Result<Encoded, EncodeError> {
+        let mut segments = [AiSegment::default(); MAX_SEGMENTS];
+        let count = parse_parenthesized(input.trim(), &mut segments)?;
+        Self::encode_segments_into(&segments[..count], buf)
+    }
+
+    fn symbology_name() -> &'static str {
+        "GS1 QR Code"
     }
 }
 
@@ -1159,7 +1331,7 @@ const PENALTY_N2: i32 = 3;
 const PENALTY_N3: i32 = 40;
 const PENALTY_N4: i32 = 10;
 
-static ECC_CODEWORDS_PER_BLOCK: [[i8; 41]; 4] = [
+pub(crate) static ECC_CODEWORDS_PER_BLOCK: [[i8; 41]; 4] = [
     // Version: (note that index 0 is for padding, and is set to an illegal value)
     //0,  1,  2,  3,  4,  5,  6,  7,  8,  9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40    Error correction level
     [
@@ -1180,7 +1352,7 @@ static ECC_CODEWORDS_PER_BLOCK: [[i8; 41]; 4] = [
     ], // High
 ];
 
-static NUM_ERROR_CORRECTION_BLOCKS: [[i8; 41]; 4] = [
+pub(crate) static NUM_ERROR_CORRECTION_BLOCKS: [[i8; 41]; 4] = [
     // Version: (note that index 0 is for padding, and is set to an illegal value)
     //0, 1, 2, 3, 4, 5, 6, 7, 8, 9,10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40    Error correction level
     [
@@ -1229,7 +1401,7 @@ impl QrCodeEcc {
     }
 
     // Returns an unsigned 2-bit integer (in the range 0 to 3).
-    fn format_bits(self) -> u8 {
+    pub(crate) fn format_bits(self) -> u8 {
         use QrCodeEcc::*;
         match self {
             Low => 1,
@@ -1245,7 +1417,8 @@ impl QrCodeEcc {
 /// A segment of data in a QR code.
 ///
 /// Supports numeric, alphanumeric, byte, or ECI modes. Segments are immutable and created using
-/// factory functions like [`make_numeric`], [`make_alphanumeric`], or [`make_bytes`].
+/// factory functions like [`make_numeric`](QrSegment::make_numeric),
+/// [`make_alphanumeric`](QrSegment::make_alphanumeric), or [`make_bytes`](QrSegment::make_bytes).
 pub struct QrSegment<'a> {
     // The mode indicator of this segment. Accessed through mode().
     mode: QrSegmentMode,
@@ -1472,7 +1645,7 @@ impl<'a> QrSegment<'a> {
 
 // The set of all legal characters in alphanumeric mode,
 // where each character value maps to the index in the string.
-static ALPHANUMERIC_CHARSET: &str = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ $%*+-./:";
+pub(crate) static ALPHANUMERIC_CHARSET: &str = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ $%*+-./:";
 
 /*---- QrSegmentMode functionality ----*/
 
@@ -1739,5 +1912,83 @@ mod tests {
             _ => panic!("expected matrix"),
         }
         assert_eq!(QrCode::symbology_name(), "QR Code");
+    }
+
+    #[test]
+    fn test_gs1_map_alphanumeric() {
+        let mut text = *b"10A%B\x1d21C\0\0\0";
+        let n = map_gs1_alphanumeric(&mut text, 9).unwrap();
+        assert_eq!(&text[..n], b"10A%%B%21C");
+
+        let mut full = *b"10%";
+        assert_eq!(
+            map_gs1_alphanumeric(&mut full, 3),
+            Err(EncodeError::DataTooLong)
+        );
+    }
+
+    #[test]
+    fn test_fnc1_first_header() {
+        let mut tmp = [0u8; 16];
+        let seg = QrSegment::make_numeric("0112345678901231", &mut tmp);
+        let mut out = [0u8; Version::MAX.buffer_len()];
+        let (_, _, version) = QrCode::segments_to_codewords(
+            &[seg],
+            &mut out,
+            QrCodeEcc::Low,
+            Version::MIN,
+            Version::MAX,
+            false,
+            true,
+        )
+        .unwrap();
+        assert_eq!(version, Version::MIN);
+        // 0101 (FNC1 first position), then 0001 (numeric mode).
+        assert_eq!(out[0], 0b0101_0001);
+    }
+
+    #[test]
+    fn test_gs1_parenthesized_matches_segments() {
+        let mut a = [false; 177 * 177];
+        let mut b = [false; 177 * 177];
+        let ra = Gs1QrCode::encode_into("(01)12345678901231(10)ABC(17)291031", &mut a).unwrap();
+        let segs = [
+            AiSegment {
+                ai: "01",
+                data: "12345678901231",
+            },
+            AiSegment {
+                ai: "10",
+                data: "ABC",
+            },
+            AiSegment {
+                ai: "17",
+                data: "291031",
+            },
+        ];
+        let rb = Gs1QrCode::encode_segments_into(&segs, &mut b).unwrap();
+        assert_eq!(ra, rb);
+        assert_eq!(a, b);
+    }
+
+    #[test]
+    fn test_gs1_errors() {
+        let mut buf = [false; 177 * 177];
+        assert!(Gs1QrCode::encode_into("", &mut buf).is_err());
+        assert_eq!(
+            Gs1QrCode::encode_into("(05)123", &mut buf),
+            Err(EncodeError::InvalidInput("unknown AI"))
+        );
+        assert_eq!(
+            Gs1QrCode::encode_into("(10)A(17)2910", &mut buf),
+            Err(EncodeError::InvalidInput(
+                "AI data does not match its fixed length"
+            ))
+        );
+        assert_eq!(
+            Gs1QrCode::encode_into("(01)12345678901231", &mut buf[..20]),
+            Err(EncodeError::BufferTooSmall)
+        );
+        assert_eq!(Gs1QrCode::symbology_name(), "GS1 QR Code");
     }
 }

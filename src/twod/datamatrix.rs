@@ -2,8 +2,11 @@
 //!
 //! Data Matrix is a 2D matrix barcode widely used in manufacturing, healthcare,
 //! and logistics.  This implementation supports ECC 200 (Reed-Solomon error
-//! correction) for square symbol sizes from 10×10 to 48×48 (up to 174 data
-//! codewords), including the multi-region sizes 32×32–48×48.
+//! correction) in all standard sizes of ISO/IEC 16022: square symbols from
+//! 10×10 to 144×144 (up to 1558 data codewords, with interleaved Reed-Solomon
+//! blocks from 52×52 up) and the six rectangular sizes from 8×18 to 16×48.
+//! Square symbols are chosen by default; see [`Shape`]. The DMRE sizes of
+//! ISO/IEC 21471 are not supported.
 //!
 //! # Structure
 //!
@@ -14,48 +17,128 @@
 #![forbid(unsafe_code)]
 
 use crate::common::{errors::EncodeError, traits::BarcodeEncoder, types::Encoded};
+use crate::gs1::element_string::{self, AiSegment, GS, MAX_SEGMENTS, parse_parenthesized};
 
-// ---- Fixed capacity bounds (largest supported 48×48 symbol) ----------------
+// ---- Symbol sizes (ISO/IEC 16022, via zint) -------------------------------
 
-/// Largest supported symbol dimension (used to size test buffers).
-#[cfg(test)]
-const MAX_SIZE: usize = 48;
-/// Largest supported module count (`MAX_SIZE²`).
-#[cfg(test)]
-const MAX_CELLS: usize = MAX_SIZE * MAX_SIZE;
-/// Largest mapping-matrix side (`regions · data_region`, 2·22 for 48×48).
-const MAX_MAPPING: usize = 44;
-/// Largest mapping-matrix cell count.
-const MAX_MAP_CELLS: usize = MAX_MAPPING * MAX_MAPPING;
-/// Largest data-codeword capacity across supported symbols.
-const MAX_DATA_CW: usize = 174;
-/// Largest error-correction codeword count across supported symbols.
-const MAX_EC: usize = 68;
+/// One ECC 200 symbol size.
+#[derive(Clone, Copy)]
+pub(crate) struct Size {
+    pub(crate) rows: usize,
+    pub(crate) cols: usize,
+    /// Rows and columns of one region, finder and timing pattern included.
+    pub(crate) region_rows: usize,
+    pub(crate) region_cols: usize,
+    /// Data codewords in the whole symbol.
+    pub(crate) data: usize,
+    /// Data codewords per interleaved block (in 144×144 the last two blocks
+    /// hold one fewer).
+    pub(crate) block_data: usize,
+    /// Error correction codewords per block.
+    pub(crate) block_ec: usize,
+}
 
-// ---- Symbol parameters -----------------------------------------------------
+const fn size(
+    rows: usize,
+    cols: usize,
+    region_rows: usize,
+    region_cols: usize,
+    data: usize,
+    block_data: usize,
+    block_ec: usize,
+) -> Size {
+    Size {
+        rows,
+        cols,
+        region_rows,
+        region_cols,
+        data,
+        block_data,
+        block_ec,
+    }
+}
 
-/// Parameters for each supported square ECC 200 symbol size.
-///
-/// `(symbol_size, data_region, regions_per_side, data_codewords, ec_codewords)`
-/// where `symbol_size = regions_per_side * (data_region + 2)`.  Only symbols
-/// using a single Reed-Solomon block are listed (sizes 10×10 – 48×48); larger
-/// sizes need interleaved RS blocks and are not yet supported.
-const SYMBOL_PARAMS: &[(usize, usize, usize, usize, usize)] = &[
-    (10, 8, 1, 3, 5),     // 10×10
-    (12, 10, 1, 5, 7),    // 12×12
-    (14, 12, 1, 8, 10),   // 14×14
-    (16, 14, 1, 12, 12),  // 16×16
-    (18, 16, 1, 18, 14),  // 18×18
-    (20, 18, 1, 22, 18),  // 20×20
-    (22, 20, 1, 30, 20),  // 22×22
-    (24, 22, 1, 36, 24),  // 24×24
-    (26, 24, 1, 44, 28),  // 26×26
-    (32, 14, 2, 62, 36),  // 32×32 (2×2 regions)
-    (36, 16, 2, 86, 42),  // 36×36
-    (40, 18, 2, 114, 48), // 40×40
-    (44, 20, 2, 144, 56), // 44×44
-    (48, 22, 2, 174, 68), // 48×48
+/// Square sizes, smallest first.
+pub(crate) const SQUARE: [Size; 24] = [
+    size(10, 10, 10, 10, 3, 3, 5),
+    size(12, 12, 12, 12, 5, 5, 7),
+    size(14, 14, 14, 14, 8, 8, 10),
+    size(16, 16, 16, 16, 12, 12, 12),
+    size(18, 18, 18, 18, 18, 18, 14),
+    size(20, 20, 20, 20, 22, 22, 18),
+    size(22, 22, 22, 22, 30, 30, 20),
+    size(24, 24, 24, 24, 36, 36, 24),
+    size(26, 26, 26, 26, 44, 44, 28),
+    size(32, 32, 16, 16, 62, 62, 36),
+    size(36, 36, 18, 18, 86, 86, 42),
+    size(40, 40, 20, 20, 114, 114, 48),
+    size(44, 44, 22, 22, 144, 144, 56),
+    size(48, 48, 24, 24, 174, 174, 68),
+    size(52, 52, 26, 26, 204, 102, 42),
+    size(64, 64, 16, 16, 280, 140, 56),
+    size(72, 72, 18, 18, 368, 92, 36),
+    size(80, 80, 20, 20, 456, 114, 48),
+    size(88, 88, 22, 22, 576, 144, 56),
+    size(96, 96, 24, 24, 696, 174, 68),
+    size(104, 104, 26, 26, 816, 136, 56),
+    size(120, 120, 20, 20, 1050, 175, 68),
+    size(132, 132, 22, 22, 1304, 163, 62),
+    size(144, 144, 24, 24, 1558, 156, 62),
 ];
+
+/// Rectangular sizes, smallest first.
+pub(crate) const RECTANGLE: [Size; 6] = [
+    size(8, 18, 8, 18, 5, 5, 7),
+    size(8, 32, 8, 16, 10, 10, 11),
+    size(12, 26, 12, 26, 16, 16, 14),
+    size(12, 36, 12, 18, 22, 22, 18),
+    size(16, 36, 16, 18, 32, 32, 24),
+    size(16, 48, 16, 24, 49, 49, 28),
+];
+
+/// Largest data codeword count (144×144).
+pub(crate) const MAX_DATA_CW: usize = 1558;
+/// Largest error correction codeword count per block.
+pub(crate) const MAX_EC: usize = 68;
+/// Largest error correction codeword count per symbol (144×144: 10 × 62).
+pub(crate) const MAX_EC_TOTAL: usize = 620;
+/// Largest data codeword count per block (120×120).
+pub(crate) const MAX_BLOCK_DATA: usize = 175;
+/// Largest mapping matrix (144×144: 6 regions of 22 data modules per side).
+const MAX_MAP_CELLS: usize = 132 * 132;
+/// Largest symbol module count (used to size test buffers).
+#[cfg(test)]
+const MAX_CELLS: usize = 144 * 144;
+
+/// Symbol shapes [`DataMatrix`] and [`Gs1DataMatrix`] may choose from. The
+/// smallest symbol of the allowed shapes that holds the data is used.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Shape {
+    /// Square symbols only, 10×10 to 144×144 (the default).
+    #[default]
+    Square,
+    /// Rectangular symbols only, 8×18 to 16×48.
+    Rectangle,
+    /// Square or rectangular, whichever holds the data in fewer codewords
+    /// (square on a tie). Zint and ZXing choose this way by default.
+    Any,
+}
+
+/// The smallest symbol of `shape` with room for `n` data codewords.
+fn pick_size(n: usize, shape: Shape) -> Option<Size> {
+    let square = SQUARE.iter().find(|s| s.data >= n);
+    let rect = RECTANGLE.iter().find(|s| s.data >= n);
+    match shape {
+        Shape::Square => square,
+        Shape::Rectangle => rect,
+        Shape::Any => match (square, rect) {
+            (Some(s), Some(r)) => Some(if r.data < s.data { r } else { s }),
+            (s, r) => s.or(r),
+        },
+    }
+    .copied()
+}
 
 // ---- GF(256) for Data Matrix Reed-Solomon ----------------------------------
 
@@ -121,10 +204,15 @@ fn rs_encode_dm(data: &[u8], ec_count: usize, out: &mut [u8]) {
 
 // ---- ASCII encoding --------------------------------------------------------
 
+/// Upper Shift: the next ASCII-mode codeword encodes a byte value + 128.
+pub(crate) const UPPER_SHIFT: u8 = 235;
+
 /// Encode input bytes in Data Matrix ASCII mode into `out`, returning the count.
 ///
-/// ASCII values 1-128 are encoded as value + 1 (so 0 is unused).
-/// Digit pairs 00-99 are encoded as 130+value.
+/// Bytes 0-127 are encoded as value + 1, digit pairs 00-99 as 130 + value.
+/// Bytes 128-255 take an Upper Shift codeword (235) followed by value - 127,
+/// as in Zint and ZXing. No ECI is written, so a UTF-8 string is stored as its
+/// raw bytes, the same as the QR Code, Aztec and PDF417 encoders here.
 fn ascii_encode(input: &[u8], out: &mut [u8]) -> Result<usize, EncodeError> {
     let mut n = 0;
     let mut push = |v: u8| -> Result<(), EncodeError> {
@@ -139,9 +227,12 @@ fn ascii_encode(input: &[u8], out: &mut [u8]) -> Result<usize, EncodeError> {
             let val = (input[i] - b'0') * 10 + (input[i + 1] - b'0');
             push(130 + val)?;
             i += 2;
-        } else {
-            // Single ASCII
+        } else if input[i] < 128 {
             push(input[i] + 1)?;
+            i += 1;
+        } else {
+            push(UPPER_SHIFT)?;
+            push(input[i] - 127)?;
             i += 1;
         }
     }
@@ -154,9 +245,30 @@ fn ascii_encode(input: &[u8], out: &mut [u8]) -> Result<usize, EncodeError> {
 // Annex F). Each mapping-matrix cell is tagged with which codeword bit it
 // carries so the symbol decodes on a conforming reader.
 
+/// Mapping-matrix cells filled so far, and where each tag goes.
+///
+/// A tag is `(codeword_1based << 3) | bit` (bit 7 = MSB), or `1` for a fixed
+/// dark module.
+struct Mapper<'a> {
+    nc: usize,
+    visited: [u64; MAX_MAP_CELLS.div_ceil(64)],
+    sink: &'a mut dyn FnMut(usize, usize, u16),
+}
+
+impl Mapper<'_> {
+    fn is_visited(&self, idx: usize) -> bool {
+        self.visited[idx / 64] & (1 << (idx % 64)) != 0
+    }
+
+    fn put(&mut self, idx: usize, tag: u16) {
+        self.visited[idx / 64] |= 1 << (idx % 64);
+        (self.sink)(idx / self.nc, idx % self.nc, tag);
+    }
+}
+
 /// Tag mapping cell (r, c) with bit `b` (7 = MSB) of 1-based codeword `p`,
 /// wrapping negative coordinates per the spec.
-fn place_bit(a: &mut [u16], nr: isize, nc: isize, mut r: isize, mut c: isize, p: usize, b: u16) {
+fn place_bit(a: &mut Mapper, nr: isize, nc: isize, mut r: isize, mut c: isize, p: usize, b: u16) {
     if r < 0 {
         r += nr;
         c += 4 - ((nr + 4) % 8);
@@ -165,11 +277,11 @@ fn place_bit(a: &mut [u16], nr: isize, nc: isize, mut r: isize, mut c: isize, p:
         c += nc;
         r += 4 - ((nc + 4) % 8);
     }
-    a[(r * nc + c) as usize] = ((p as u16) << 3) | b;
+    a.put((r * nc + c) as usize, ((p as u16) << 3) | b);
 }
 
 /// Place the 8 modules of the standard "utah" shape for codeword `p`.
-fn place_block(a: &mut [u16], nr: isize, nc: isize, r: isize, c: isize, p: usize) {
+fn place_block(a: &mut Mapper, nr: isize, nc: isize, r: isize, c: isize, p: usize) {
     place_bit(a, nr, nc, r - 2, c - 2, p, 7);
     place_bit(a, nr, nc, r - 2, c - 1, p, 6);
     place_bit(a, nr, nc, r - 1, c - 2, p, 5);
@@ -180,7 +292,7 @@ fn place_block(a: &mut [u16], nr: isize, nc: isize, r: isize, c: isize, p: usize
     place_bit(a, nr, nc, r, c, p, 0);
 }
 
-fn corner_a(a: &mut [u16], nr: isize, nc: isize, p: usize) {
+fn corner_a(a: &mut Mapper, nr: isize, nc: isize, p: usize) {
     place_bit(a, nr, nc, nr - 1, 0, p, 7);
     place_bit(a, nr, nc, nr - 1, 1, p, 6);
     place_bit(a, nr, nc, nr - 1, 2, p, 5);
@@ -191,7 +303,7 @@ fn corner_a(a: &mut [u16], nr: isize, nc: isize, p: usize) {
     place_bit(a, nr, nc, 3, nc - 1, p, 0);
 }
 
-fn corner_b(a: &mut [u16], nr: isize, nc: isize, p: usize) {
+fn corner_b(a: &mut Mapper, nr: isize, nc: isize, p: usize) {
     place_bit(a, nr, nc, nr - 3, 0, p, 7);
     place_bit(a, nr, nc, nr - 2, 0, p, 6);
     place_bit(a, nr, nc, nr - 1, 0, p, 5);
@@ -202,7 +314,7 @@ fn corner_b(a: &mut [u16], nr: isize, nc: isize, p: usize) {
     place_bit(a, nr, nc, 1, nc - 1, p, 0);
 }
 
-fn corner_c(a: &mut [u16], nr: isize, nc: isize, p: usize) {
+fn corner_c(a: &mut Mapper, nr: isize, nc: isize, p: usize) {
     place_bit(a, nr, nc, nr - 3, 0, p, 7);
     place_bit(a, nr, nc, nr - 2, 0, p, 6);
     place_bit(a, nr, nc, nr - 1, 0, p, 5);
@@ -213,7 +325,7 @@ fn corner_c(a: &mut [u16], nr: isize, nc: isize, p: usize) {
     place_bit(a, nr, nc, 3, nc - 1, p, 0);
 }
 
-fn corner_d(a: &mut [u16], nr: isize, nc: isize, p: usize) {
+fn corner_d(a: &mut Mapper, nr: isize, nc: isize, p: usize) {
     place_bit(a, nr, nc, nr - 1, 0, p, 7);
     place_bit(a, nr, nc, nr - 1, nc - 1, p, 6);
     place_bit(a, nr, nc, 0, nc - 3, p, 5);
@@ -224,14 +336,16 @@ fn corner_d(a: &mut [u16], nr: isize, nc: isize, p: usize) {
     place_bit(a, nr, nc, 1, nc - 1, p, 0);
 }
 
-/// Compute the ECC 200 placement map into `a[..nr*nc]`.
-///
-/// Each entry is `0` (unused → light), `1` (fixed dark corner module), or
-/// `(codeword_1based << 3) | bit` with bit 7 = MSB.
-fn ecc200_placement(nr: usize, nc: usize, a: &mut [u16]) {
-    for x in a[..nr * nc].iter_mut() {
-        *x = 0;
-    }
+/// Run the ECC 200 placement over an `nr` × `nc` mapping matrix, calling
+/// `sink(row, col, tag)` for every cell that carries a codeword bit or a fixed
+/// dark module. Cells never passed to `sink` are light.
+pub(crate) fn ecc200_placement(nr: usize, nc: usize, sink: &mut dyn FnMut(usize, usize, u16)) {
+    let mut mapper = Mapper {
+        nc,
+        visited: [0; MAX_MAP_CELLS.div_ceil(64)],
+        sink,
+    };
+    let a = &mut mapper;
     let (nri, nci) = (nr as isize, nc as isize);
     let idx = |r: isize, c: isize| (r * nci + c) as usize;
 
@@ -260,7 +374,7 @@ fn ecc200_placement(nr: usize, nc: usize, a: &mut [u16]) {
 
         // Sweep diagonally up and to the right.
         loop {
-            if r < nri && c >= 0 && a[idx(r, c)] == 0 {
+            if r < nri && c >= 0 && !a.is_visited(idx(r, c)) {
                 place_block(a, nri, nci, r, c, p);
                 p += 1;
             }
@@ -275,7 +389,7 @@ fn ecc200_placement(nr: usize, nc: usize, a: &mut [u16]) {
 
         // Sweep diagonally down and to the left.
         loop {
-            if r >= 0 && c < nci && a[idx(r, c)] == 0 {
+            if r >= 0 && c < nci && !a.is_visited(idx(r, c)) {
                 place_block(a, nri, nci, r, c, p);
                 p += 1;
             }
@@ -293,98 +407,65 @@ fn ecc200_placement(nr: usize, nc: usize, a: &mut [u16]) {
         }
     }
 
-    // Fixed pattern for the unfilled bottom-right corner (small even sizes).
+    // Fixed pattern for the unfilled bottom-right corner (some sizes).
     let last = nr * nc - 1;
-    if a[last] == 0 {
-        a[last] = 1;
-        a[nr * nc - nc - 2] = 1;
+    if !a.is_visited(last) {
+        a.put(last, 1);
+        a.put(nr * nc - nc - 2, 1);
     }
 }
 
 // ---- Main encoder ----------------------------------------------------------
 
-/// Build a Data Matrix grid with the standard finder/timing pattern and ECC 200
-/// data placement, writing the row-major module grid into `buf[..size * size]`.
-///
-/// `data_region` is the interior data size of one region and `regions` is the
-/// number of regions per side (1 for sizes ≤ 26, 2 for 32–48).
-fn build_grid(
-    size: usize,
-    data_region: usize,
-    regions: usize,
-    data_codewords: &[u8],
-    ec_codewords: &[u8],
-    buf: &mut [bool],
-) -> Result<(), EncodeError> {
-    let cells = size * size;
-    if buf.len() < cells {
-        return Err(EncodeError::BufferTooSmall);
-    }
-    for x in buf[..cells].iter_mut() {
-        *x = false;
-    }
+/// Draw symbol `sz` into `buf`: the finder and timing pattern of every region,
+/// then `codewords` (data followed by interleaved error correction) placed
+/// with the ECC 200 algorithm.
+fn build_grid(sz: &Size, codewords: &[u8], buf: &mut [bool]) -> Result<(), EncodeError> {
+    let (rows, cols) = (sz.rows, sz.cols);
+    let (rr, rc) = (sz.region_rows, sz.region_cols);
+    buf.get_mut(..rows * cols)
+        .ok_or(EncodeError::BufferTooSmall)?
+        .fill(false);
 
-    // Finder/timing pattern around every data region.
-    let block = data_region + 2;
-    for br in 0..regions {
-        for bc in 0..regions {
-            let r0 = br * block;
-            let c0 = bc * block;
-            for i in 0..block {
-                buf[(r0 + block - 1) * size + c0 + i] = true; // bottom solid
-                buf[(r0 + i) * size + c0] = true; // left solid
+    for r0 in (0..rows).step_by(rr) {
+        for c0 in (0..cols).step_by(rc) {
+            for i in 0..rc {
+                buf[(r0 + rr - 1) * cols + c0 + i] = true; // bottom solid
             }
-            let mut i = 0;
-            while i < block {
-                buf[r0 * size + c0 + i] = true; // top timing: even columns
-                i += 2;
+            for i in 0..rr {
+                buf[(r0 + i) * cols + c0] = true; // left solid
             }
-            let mut i = 1;
-            while i < block {
-                buf[(r0 + i) * size + c0 + block - 1] = true; // right timing: odd rows
-                i += 2;
+            for i in (0..rc).step_by(2) {
+                buf[r0 * cols + c0 + i] = true; // top timing: even columns
+            }
+            for i in (1..rr).step_by(2) {
+                buf[(r0 + i) * cols + c0 + rc - 1] = true; // right timing: odd rows
             }
         }
     }
 
-    // Standard ECC 200 placement over the combined mapping matrix, then map each
-    // logical cell into its region's interior (offset past that region's border).
-    let mapping = regions * data_region;
-    let mut places = [0u16; MAX_MAP_CELLS];
-    ecc200_placement(mapping, mapping, &mut places);
-
-    let data_len = data_codewords.len();
-    for mr in 0..mapping {
-        for mc in 0..mapping {
-            let v = places[mr * mapping + mc];
-            let dark = match v {
-                0 => false,
-                1 => true,
-                _ => {
-                    let cw_idx = (v >> 3) as usize - 1;
-                    let cw = if cw_idx < data_len {
-                        data_codewords[cw_idx]
-                    } else {
-                        ec_codewords[cw_idx - data_len]
-                    };
-                    (cw >> (v & 7)) & 1 == 1
-                }
-            };
-            let pr = (mr / data_region) * block + 1 + (mr % data_region);
-            let pc = (mc / data_region) * block + 1 + (mc % data_region);
-            buf[pr * size + pc] = dark;
-        }
-    }
-
+    // Each mapping cell goes to its region's interior, past the border.
+    let (dr, dc) = (rr - 2, rc - 2);
+    let mut sink = |mr: usize, mc: usize, tag: u16| {
+        let dark = tag == 1 || {
+            let cw = codewords[(tag >> 3) as usize - 1];
+            (cw >> (tag & 7)) & 1 == 1
+        };
+        let pr = mr / dr * rr + 1 + mr % dr;
+        let pc = mc / dc * rc + 1 + mc % dc;
+        buf[pr * cols + pc] = dark;
+    };
+    ecc200_placement(rows / rr * dr, cols / rc * dc, &mut sink);
     Ok(())
 }
 
 // ---- Public encoder --------------------------------------------------------
 
-/// Data Matrix ECC 200 barcode encoder.
+/// Data Matrix ECC 200 encoder.
 ///
-/// Encodes text input into a square Data Matrix symbol.  The smallest symbol
-/// that fits the data is automatically selected (10×10 to 48×48).
+/// Encodes text in ASCII mode (digit pairs packed, bytes above 127 with Upper
+/// Shift) into the smallest square symbol that fits, 10×10 to 144×144.
+/// [`DataMatrix::encode_into_with_shape`] also allows rectangular symbols.
 ///
 /// # Example
 ///
@@ -400,60 +481,210 @@ fn build_grid(
 /// ```
 pub struct DataMatrix;
 
-impl BarcodeEncoder for DataMatrix {
-    type Input = str;
-
-    fn encode_into(input: &str, buf: &mut [bool]) -> Result<Encoded, EncodeError> {
+impl DataMatrix {
+    /// Encodes `input` into the smallest symbol of `shape` that fits.
+    ///
+    /// ```rust
+    /// use barcodes::common::types::Encoded;
+    /// use barcodes::twod::datamatrix::{DataMatrix, Shape};
+    ///
+    /// let mut buf = [false; 16 * 48];
+    /// let r = DataMatrix::encode_into_with_shape("Hello DM", Shape::Rectangle, &mut buf).unwrap();
+    /// assert_eq!(r, Encoded::Matrix { width: 32, height: 8 });
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// [`EncodeError::InvalidInput`] for empty input,
+    /// [`EncodeError::DataTooLong`] if no symbol of `shape` holds the data, and
+    /// [`EncodeError::BufferTooSmall`] if `buf` is smaller than the symbol.
+    pub fn encode_into_with_shape(
+        input: &str,
+        shape: Shape,
+        buf: &mut [bool],
+    ) -> Result<Encoded, EncodeError> {
         if input.is_empty() {
             return Err(EncodeError::InvalidInput(
                 "Data Matrix input must not be empty",
             ));
         }
-
-        // ASCII-encode into a fixed scratch buffer.
         let mut data_cw = [0u8; MAX_DATA_CW + 1];
         let n = ascii_encode(input.as_bytes(), &mut data_cw)?;
+        encode_codewords(&data_cw[..n], shape, buf)
+    }
+}
 
-        // Find the smallest symbol whose data capacity fits.
-        let params = SYMBOL_PARAMS
-            .iter()
-            .find(|&&(_, _, _, data_cap, _)| n <= data_cap)
-            .ok_or(EncodeError::DataTooLong)?;
+impl BarcodeEncoder for DataMatrix {
+    type Input = str;
 
-        let (size, data_region, regions, data_cap, ec_count) = *params;
-
-        // Pad to the data capacity. ECC 200 uses codeword 129 for the first
-        // pad, then the "253-state" pseudo-random algorithm for the rest.
-        let mut padded = [0u8; MAX_DATA_CW];
-        padded[..n].copy_from_slice(&data_cw[..n]);
-        if n < data_cap {
-            padded[n] = 129;
-            let mut i = n + 1;
-            while i < data_cap {
-                let pos = i + 1; // 1-based codeword position
-                let r = ((149 * pos) % 253) + 1;
-                let v = 129 + r;
-                padded[i] = if v > 254 { (v - 254) as u8 } else { v as u8 };
-                i += 1;
-            }
-        }
-        let data = &padded[..data_cap];
-
-        // Compute RS error correction.
-        let mut ec = [0u8; MAX_EC];
-        rs_encode_dm(data, ec_count, &mut ec);
-
-        // Build the grid directly into the caller buffer.
-        build_grid(size, data_region, regions, data, &ec[..ec_count], buf)?;
-
-        Ok(Encoded::Matrix {
-            width: size,
-            height: size,
-        })
+    fn encode_into(input: &str, buf: &mut [bool]) -> Result<Encoded, EncodeError> {
+        Self::encode_into_with_shape(input, Shape::Square, buf)
     }
 
     fn symbology_name() -> &'static str {
         "Data Matrix"
+    }
+}
+
+/// Position in the codeword sequence of error correction codeword `j` of
+/// block `b`. With `skewed`, the error correction blocks of a 144×144 symbol
+/// are rotated: block b takes the codewords of block b + 2 (the last two take
+/// those of blocks 0 and 1). Zint, BWIPP and ZXing write 144×144 symbols this
+/// way and libdmtx does not (see zxing-cpp issue 259); this encoder follows
+/// Zint.
+pub(crate) fn ec_position(sz: &Size, blocks: usize, b: usize, j: usize, skewed: bool) -> usize {
+    let n = sz.data + b + j * blocks;
+    match (skewed, b < 8) {
+        (false, _) => n,
+        (true, true) => n + 2,
+        (true, false) => n - 8,
+    }
+}
+
+/// Builds the smallest symbol of `shape` that holds the data codewords
+/// `data_cw` into `buf`: padding, Reed-Solomon error correction and module
+/// placement.
+fn encode_codewords(
+    data_cw: &[u8],
+    shape: Shape,
+    buf: &mut [bool],
+) -> Result<Encoded, EncodeError> {
+    let n = data_cw.len();
+    let sz = pick_size(n, shape).ok_or(EncodeError::DataTooLong)?;
+    let blocks = sz.data.div_ceil(sz.block_data);
+
+    // Data codewords, then the interleaved error correction codewords.
+    let mut cw = [0u8; MAX_DATA_CW + MAX_EC_TOTAL];
+    cw[..n].copy_from_slice(data_cw);
+
+    // Pad to the data capacity. ECC 200 uses codeword 129 for the first
+    // pad, then the "253-state" pseudo-random algorithm for the rest.
+    if n < sz.data {
+        cw[n] = 129;
+        for (i, c) in cw.iter_mut().enumerate().take(sz.data).skip(n + 1) {
+            let pos = i + 1; // 1-based codeword position
+            let r = ((149 * pos) % 253) + 1;
+            let v = 129 + r;
+            *c = if v > 254 { (v - 254) as u8 } else { v as u8 };
+        }
+    }
+
+    // Block b holds data codewords b, b + blocks, b + 2 × blocks, ...; its
+    // error correction codewords are interleaved the same way, rotated in
+    // 144×144 symbols.
+    for b in 0..blocks {
+        let mut block = [0u8; MAX_BLOCK_DATA];
+        let mut k = 0;
+        for i in (b..sz.data).step_by(blocks) {
+            block[k] = cw[i];
+            k += 1;
+        }
+        let mut ec = [0u8; MAX_EC];
+        rs_encode_dm(&block[..k], sz.block_ec, &mut ec);
+        for (j, &e) in ec[..sz.block_ec].iter().enumerate() {
+            cw[ec_position(&sz, blocks, b, j, sz.rows == 144)] = e;
+        }
+    }
+
+    build_grid(&sz, &cw[..sz.data + blocks * sz.block_ec], buf)?;
+    Ok(Encoded::Matrix {
+        width: sz.cols,
+        height: sz.rows,
+    })
+}
+
+// ---- GS1 DataMatrix --------------------------------------------------------
+
+/// FNC1 codeword: in first position it marks the symbol as GS1 DataMatrix,
+/// elsewhere it separates element strings.
+pub(crate) const FNC1: u8 = 232;
+
+/// GS1 DataMatrix encoder (Data Matrix ECC 200 carrying GS1 element strings).
+///
+/// The symbol starts with the FNC1 codeword, and an FNC1 codeword follows
+/// every variable-length AI except the last, as Zint and ZXing do. A reader
+/// reports such a symbol with the symbology identifier `]d2` and transmits
+/// each separator as GS (`0x1D`), so the scanned text can be read back with
+/// [`parse_element_string`](crate::gs1::parse_element_string).
+///
+/// [`BarcodeEncoder::encode_into`] accepts parenthesized input such as
+/// `"(01)12345678901231(10)ABC123"`; [`Gs1DataMatrix::encode_segments_into`]
+/// takes segments directly, for example from
+/// [`parse_element_string`](crate::gs1::parse_element_string).
+///
+/// Each AI must be known, predefined-length AIs must have exactly their data
+/// length, and data must be printable ASCII.
+///
+/// # Example
+///
+/// ```rust
+/// use barcodes::common::traits::BarcodeEncoder;
+/// use barcodes::common::types::Encoded;
+/// use barcodes::twod::datamatrix::Gs1DataMatrix;
+///
+/// let mut buf = [false; 48 * 48];
+/// let Encoded::Matrix { width, .. } =
+///     Gs1DataMatrix::encode_into("(01)12345678901231(17)291031(10)ABC123", &mut buf).unwrap()
+/// else { unreachable!() };
+/// assert!(width >= 10);
+/// ```
+pub struct Gs1DataMatrix;
+
+impl Gs1DataMatrix {
+    /// Encodes `segments` into a square GS1 DataMatrix symbol written to `buf`.
+    ///
+    /// # Errors
+    ///
+    /// - [`EncodeError::InvalidInput`] for an unknown AI, empty data, or
+    ///   predefined-length data of the wrong length.
+    /// - [`EncodeError::InvalidCharacter`] for data outside printable ASCII.
+    /// - [`EncodeError::DataTooLong`] if the data does not fit a 144×144 symbol.
+    /// - [`EncodeError::BufferTooSmall`] if `buf` is smaller than the symbol.
+    pub fn encode_segments_into(
+        segments: &[AiSegment<'_>],
+        buf: &mut [bool],
+    ) -> Result<Encoded, EncodeError> {
+        Self::encode_segments_into_with_shape(segments, Shape::Square, buf)
+    }
+
+    /// Like [`encode_segments_into`](Self::encode_segments_into), choosing the
+    /// smallest symbol of `shape`.
+    pub fn encode_segments_into_with_shape(
+        segments: &[AiSegment<'_>],
+        shape: Shape,
+        buf: &mut [bool],
+    ) -> Result<Encoded, EncodeError> {
+        // ASCII mode packs at most two digits per codeword, so a longer
+        // element string cannot fit the largest symbol anyway.
+        let mut text = [0u8; 2 * MAX_DATA_CW];
+        let text = element_string::encode_element_string(segments, &mut text)?;
+
+        let mut data_cw = [0u8; MAX_DATA_CW + 1];
+        data_cw[0] = FNC1;
+        let mut n = 1;
+        for (i, part) in text.split(|&b| b == GS).enumerate() {
+            if i > 0 {
+                *data_cw.get_mut(n).ok_or(EncodeError::DataTooLong)? = FNC1;
+                n += 1;
+            }
+            n += ascii_encode(part, data_cw.get_mut(n..).ok_or(EncodeError::DataTooLong)?)?;
+        }
+
+        encode_codewords(&data_cw[..n], shape, buf)
+    }
+}
+
+impl BarcodeEncoder for Gs1DataMatrix {
+    type Input = str;
+
+    fn encode_into(input: &str, buf: &mut [bool]) -> Result<Encoded, EncodeError> {
+        let mut segments = [AiSegment::default(); MAX_SEGMENTS];
+        let count = parse_parenthesized(input.trim(), &mut segments)?;
+        Self::encode_segments_into(&segments[..count], buf)
+    }
+
+    fn symbology_name() -> &'static str {
+        "GS1 DataMatrix"
     }
 }
 
@@ -470,36 +701,81 @@ mod tests {
         }
     }
 
+    /// The size entry for a `rows` × `cols` symbol.
+    fn size_of(rows: usize, cols: usize) -> Size {
+        *SQUARE
+            .iter()
+            .chain(RECTANGLE.iter())
+            .find(|s| s.rows == rows && s.cols == cols)
+            .unwrap()
+    }
+
     /// Recover the codeword stream from a rendered symbol by inverting the
-    /// standard placement (returns the number of codewords).
-    fn recover(
-        buf: &[bool],
-        size: usize,
-        data_region: usize,
-        regions: usize,
-        out: &mut [u8],
-    ) -> usize {
-        let block = data_region + 2;
-        let mapping = regions * data_region;
-        let mut places = [0u16; MAX_MAP_CELLS];
-        ecc200_placement(mapping, mapping, &mut places);
-        let capacity = mapping * mapping / 8;
-        for x in out[..capacity].iter_mut() {
-            *x = 0;
-        }
-        for mr in 0..mapping {
-            for mc in 0..mapping {
-                let v = places[mr * mapping + mc];
-                if v > 1 {
-                    let pr = (mr / data_region) * block + 1 + (mr % data_region);
-                    let pc = (mc / data_region) * block + 1 + (mc % data_region);
-                    if buf[pr * size + pc] {
-                        out[(v >> 3) as usize - 1] |= 1 << (v & 7);
-                    }
+    /// standard placement. Returns the number of codewords.
+    fn recover(buf: &[bool], sz: &Size, out: &mut [u8]) -> usize {
+        let (rr, rc) = (sz.region_rows, sz.region_cols);
+        let (dr, dc) = (rr - 2, rc - 2);
+        let blocks = sz.data.div_ceil(sz.block_data);
+        let total = sz.data + blocks * sz.block_ec;
+        out[..total].fill(0);
+        let mut sink = |mr: usize, mc: usize, tag: u16| {
+            if tag > 1 {
+                let pr = mr / dr * rr + 1 + mr % dr;
+                let pc = mc / dc * rc + 1 + mc % dc;
+                if buf[pr * sz.cols + pc] {
+                    out[(tag >> 3) as usize - 1] |= 1 << (tag & 7);
                 }
             }
+        };
+        ecc200_placement(sz.rows / rr * dr, sz.cols / rc * dc, &mut sink);
+        total
+    }
+
+    /// Checks every Reed-Solomon block of the recovered codewords `cw`.
+    fn assert_rs_blocks(sz: &Size, cw: &[u8]) {
+        let blocks = sz.data.div_ceil(sz.block_data);
+        for b in 0..blocks {
+            let mut block = [0u8; MAX_BLOCK_DATA];
+            let mut k = 0;
+            for i in (b..sz.data).step_by(blocks) {
+                block[k] = cw[i];
+                k += 1;
+            }
+            let mut ec = [0u8; MAX_EC];
+            rs_encode_dm(&block[..k], sz.block_ec, &mut ec);
+            for j in 0..sz.block_ec {
+                assert_eq!(
+                    cw[sz.data + b + j * blocks],
+                    ec[j],
+                    "RS block {b} ({}x{})",
+                    sz.rows,
+                    sz.cols
+                );
+            }
         }
-        capacity
+    }
+
+    /// Decodes ASCII-mode data codewords until the first pad.
+    fn decode_ascii(data: &[u8], out: &mut [u8]) -> usize {
+        let (mut n, mut upper) = (0, false);
+        for &c in data {
+            match c {
+                129 => break,
+                UPPER_SHIFT => upper = true,
+                1..=128 => {
+                    out[n] = if upper { c + 127 } else { c - 1 };
+                    n += 1;
+                    upper = false;
+                }
+                130..=229 => {
+                    out[n] = b'0' + (c - 130) / 10;
+                    out[n + 1] = b'0' + (c - 130) % 10;
+                    n += 2;
+                }
+                _ => panic!("unexpected codeword {c}"),
+            }
+        }
+        n
     }
 
     #[test]
@@ -580,53 +856,41 @@ mod tests {
         assert_eq!(&ec[..5], &[114, 25, 5, 88, 102]);
     }
 
-    /// Round-trip: encode → invert placement → check RS syndrome → decode ASCII.
+    /// Round trip for every size: encode, invert the placement, check each
+    /// Reed-Solomon block and decode the ASCII data.
     #[test]
     fn test_round_trip_all_sizes() {
-        let a62 = [b'A'; 62];
-        let inputs: &[&str] = &[
-            "A",
-            "Hi",
-            "12345",
-            "HELLO WORLD",
-            "f3411c82-1c70-4207-977e-99f5580e7e3b",
-            core::str::from_utf8(&a62).unwrap(), // → 32×32 (multi-region)
-        ];
-        for &input in inputs {
-            let mut buf = [false; MAX_CELLS];
-            let (size, _) = encode(input, &mut buf);
-            let (_, dr, regions, data_cap, ec_count) =
-                *SYMBOL_PARAMS.iter().find(|p| p.0 == size).unwrap();
-
-            let mut cw = [0u8; MAX_DATA_CW + MAX_EC];
-            recover(&buf, size, dr, regions, &mut cw);
-            let (data, rest) = cw.split_at(data_cap);
-            let ec = &rest[..ec_count];
-
-            let mut ec_check = [0u8; MAX_EC];
-            rs_encode_dm(data, ec_count, &mut ec_check);
-            assert_eq!(&ec_check[..ec_count], ec, "RS mismatch ({size}x{size})");
-
-            // Decode ASCII payload and compare to the input bytes.
-            let mut dec = [0u8; MAX_DATA_CW * 2];
-            let mut dn = 0;
-            for &c in data {
-                match c {
-                    129 => break,
-                    1..=128 => {
-                        dec[dn] = c - 1;
-                        dn += 1;
+        let mut input = [0u8; 2 * MAX_DATA_CW];
+        for (k, b) in input.iter_mut().enumerate() {
+            *b = b"Data Matrix 0123456789 \xc3\xa9"[k % 25];
+        }
+        for (sizes, shape) in [
+            (&SQUARE[..], Shape::Square),
+            (&RECTANGLE[..], Shape::Rectangle),
+        ] {
+            for sz in sizes {
+                // Fill most of the symbol: ASCII mode needs about one codeword
+                // per byte for this text.
+                let mut len = sz.data - sz.data / 8;
+                let text = loop {
+                    if let Ok(t) = core::str::from_utf8(&input[..len]) {
+                        break t;
                     }
-                    130..=229 => {
-                        let vv = c - 130;
-                        dec[dn] = b'0' + vv / 10;
-                        dec[dn + 1] = b'0' + vv % 10;
-                        dn += 2;
-                    }
-                    _ => {}
-                }
+                    len -= 1;
+                };
+                let mut buf = [false; MAX_CELLS];
+                let r = DataMatrix::encode_into_with_shape(text, shape, &mut buf).unwrap();
+                let Encoded::Matrix { width, height } = r else {
+                    panic!("expected matrix")
+                };
+                let got = size_of(height, width);
+                let mut cw = [0u8; MAX_DATA_CW + MAX_EC_TOTAL];
+                recover(&buf, &got, &mut cw);
+                assert_rs_blocks(&got, &cw);
+                let mut dec = [0u8; 2 * MAX_DATA_CW];
+                let n = decode_ascii(&cw[..got.data], &mut dec);
+                assert_eq!(&dec[..n], text.as_bytes(), "{height}x{width}");
             }
-            assert_eq!(&dec[..dn], input.as_bytes(), "round-trip ({size}x{size})");
         }
     }
 
@@ -638,29 +902,60 @@ mod tests {
         let mut buf = [false; MAX_CELLS];
         let (size, _) = encode(core::str::from_utf8(&a50).unwrap(), &mut buf);
         assert_eq!(size, 32);
-        let mut cw = [0u8; MAX_DATA_CW + MAX_EC];
-        recover(&buf, size, 14, 2, &mut cw);
+        let mut cw = [0u8; MAX_DATA_CW + MAX_EC_TOTAL];
+        recover(&buf, &size_of(32, 32), &mut cw);
         assert_eq!(
             &cw[50..62],
             &[129, 34, 184, 79, 229, 124, 20, 170, 65, 215, 110, 6]
         );
     }
 
-    /// Multi-region symbols hold much more data than the old 44-codeword cap.
     #[test]
-    fn test_large_capacity() {
-        let a174 = [b'A'; 174];
+    fn test_capacity_limits() {
+        let a = [b'A'; MAX_DATA_CW + 1];
+        let text = |n: usize| core::str::from_utf8(&a[..n]).unwrap();
         let mut buf = [false; MAX_CELLS];
+        assert_eq!(encode(text(175), &mut buf), (52, 52));
+        assert_eq!(encode(text(MAX_DATA_CW), &mut buf), (144, 144));
         assert_eq!(
-            encode(core::str::from_utf8(&a174).unwrap(), &mut buf),
-            (48, 48)
-        );
-        // Beyond the largest single-block symbol is rejected cleanly.
-        let a200 = [b'A'; 200];
-        let mut buf2 = [false; MAX_CELLS];
-        assert_eq!(
-            DataMatrix::encode_into(core::str::from_utf8(&a200).unwrap(), &mut buf2),
+            DataMatrix::encode_into(text(MAX_DATA_CW + 1), &mut buf),
             Err(EncodeError::DataTooLong)
+        );
+        assert_eq!(
+            DataMatrix::encode_into_with_shape(text(50), Shape::Rectangle, &mut buf),
+            Err(EncodeError::DataTooLong)
+        );
+    }
+
+    #[test]
+    fn test_shape_selection() {
+        let mut buf = [false; MAX_CELLS];
+        let dims =
+            |input: &str, shape: Shape, buf: &mut [bool]| match DataMatrix::encode_into_with_shape(
+                input, shape, buf,
+            )
+            .unwrap()
+            {
+                Encoded::Matrix { width, height } => (height, width),
+                _ => panic!("expected matrix"),
+            };
+        // 6 codewords: 14×14 square (8) or 8×32 rectangle (10).
+        assert_eq!(dims("ABCDEF", Shape::Square, &mut buf), (14, 14));
+        assert_eq!(dims("ABCDEF", Shape::Rectangle, &mut buf), (8, 32));
+        // Any picks the smaller capacity, square on a tie (12×12 vs 8×18).
+        assert_eq!(dims("ABCDEF", Shape::Any, &mut buf), (14, 14));
+        assert_eq!(dims("ABCD", Shape::Any, &mut buf), (12, 12));
+        let a40 = [b'A'; 40];
+        // 40 codewords: 26×26 (44) square, 16×48 (49) rectangle.
+        assert_eq!(
+            dims(core::str::from_utf8(&a40).unwrap(), Shape::Any, &mut buf),
+            (26, 26)
+        );
+        let a20 = [b'A'; 20];
+        // 20 codewords: 20×20 (22) square, 12×36 (22) rectangle: tie, square.
+        assert_eq!(
+            dims(core::str::from_utf8(&a20).unwrap(), Shape::Any, &mut buf),
+            (20, 20)
         );
     }
 
@@ -669,5 +964,113 @@ mod tests {
     fn test_svg_output() {
         let svg = DataMatrix::encode("Test").unwrap().to_svg_string();
         assert!(svg.starts_with("<svg "));
+    }
+
+    /// Reads the data codewords back from a GS1 DataMatrix symbol and decodes
+    /// them as a reader would: leading FNC1 dropped, later FNC1 as GS.
+    fn decode_gs1(buf: &[bool], size: usize, out: &mut [u8]) -> usize {
+        let sz = size_of(size, size);
+        let mut cw = [0u8; MAX_DATA_CW + MAX_EC_TOTAL];
+        recover(buf, &sz, &mut cw);
+        assert_eq!(cw[0], FNC1, "first codeword must be FNC1");
+        let mut n = 0;
+        for &c in &cw[1..sz.data] {
+            match c {
+                129 => break,
+                1..=128 => {
+                    out[n] = c - 1;
+                    n += 1;
+                }
+                130..=229 => {
+                    out[n] = b'0' + (c - 130) / 10;
+                    out[n + 1] = b'0' + (c - 130) % 10;
+                    n += 2;
+                }
+                FNC1 => {
+                    out[n] = GS;
+                    n += 1;
+                }
+                _ => panic!("unexpected codeword {c}"),
+            }
+        }
+        n
+    }
+
+    #[test]
+    fn test_gs1_kopler_element_string() {
+        let raw = "90NIE-CONTOH\x1d10B-CONTOH\x1d1729103121CONTOH-I-0111";
+        let mut segs = [AiSegment::default(); MAX_SEGMENTS];
+        let count = crate::gs1::parse_element_string(raw, &mut segs).unwrap();
+
+        let mut buf = [false; MAX_CELLS];
+        let Encoded::Matrix { width, .. } =
+            Gs1DataMatrix::encode_segments_into(&segs[..count], &mut buf).unwrap()
+        else {
+            panic!("expected matrix")
+        };
+        let mut dec = [0u8; 2 * MAX_DATA_CW];
+        let n = decode_gs1(&buf, width, &mut dec);
+        assert_eq!(&dec[..n], raw.as_bytes());
+    }
+
+    #[test]
+    fn test_gs1_parenthesized_matches_segments() {
+        let mut a = [false; MAX_CELLS];
+        let mut b = [false; MAX_CELLS];
+        let ra = Gs1DataMatrix::encode_into("(01)12345678901231(10)ABC(17)291031", &mut a).unwrap();
+        let segs = [
+            AiSegment {
+                ai: "01",
+                data: "12345678901231",
+            },
+            AiSegment {
+                ai: "10",
+                data: "ABC",
+            },
+            AiSegment {
+                ai: "17",
+                data: "291031",
+            },
+        ];
+        let rb = Gs1DataMatrix::encode_segments_into(&segs, &mut b).unwrap();
+        assert_eq!(ra, rb);
+        assert_eq!(a, b);
+
+        let Encoded::Matrix { width, .. } = ra else {
+            panic!("expected matrix")
+        };
+        let mut dec = [0u8; 2 * MAX_DATA_CW];
+        let n = decode_gs1(&a, width, &mut dec);
+        assert_eq!(&dec[..n], b"011234567890123110ABC\x1d17291031");
+    }
+
+    #[test]
+    fn test_gs1_errors() {
+        let mut buf = [false; MAX_CELLS];
+        assert!(Gs1DataMatrix::encode_into("", &mut buf).is_err());
+        assert_eq!(
+            Gs1DataMatrix::encode_into("(05)123", &mut buf),
+            Err(EncodeError::InvalidInput("unknown AI"))
+        );
+        assert_eq!(
+            Gs1DataMatrix::encode_into("(17)2910", &mut buf),
+            Err(EncodeError::InvalidInput(
+                "AI data does not match its fixed length"
+            ))
+        );
+        let long = [b'1'; 3200];
+        let segs = [AiSegment {
+            ai: "91",
+            data: core::str::from_utf8(&long).unwrap(),
+        }];
+        assert_eq!(
+            Gs1DataMatrix::encode_segments_into(&segs, &mut buf),
+            Err(EncodeError::DataTooLong)
+        );
+    }
+
+    #[test]
+    fn test_gs1_symbology_name() {
+        assert_eq!(Gs1DataMatrix::symbology_name(), "GS1 DataMatrix");
     }
 }

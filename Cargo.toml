@@ -1,6 +1,6 @@
 [package]
 name = "barcodes"
-version = "0.2.4"
+version = "0.3.0"
 edition = "2024"
 description = "Universal Bar/QR codes library"
 keywords = ["barcode", "qrcode", "ean", "code128", "pdf417"]
@@ -8,7 +8,7 @@ categories = ["encoding", "no-std"]
 license = "MIT"
 repository = "https://github.com/ashaffah/barcodes"
 readme = "README.md"
-exclude = ["/examples", "/generated_barcodes", ".github"]
+exclude = ["/examples", "/generated_barcodes", "/tools", ".github"]
 
 [features]
 default = []

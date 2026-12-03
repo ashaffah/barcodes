@@ -1,0 +1,15 @@
+[package]
+name = "scan_server"
+version = "0.0.0"
+edition = "2024"
+publish = false
+description = "HTTP and HTTPS test server for the barcodes image decoders"
+
+# Not part of the barcodes package or its workspace, so its dependencies
+# stay out of the library's builds.
+[workspace]
+
+[dependencies]
+barcodes = { path = "../.." }
+rcgen = { version = "0.13", default-features = false, features = ["ring", "pem"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }

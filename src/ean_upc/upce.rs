@@ -35,11 +35,11 @@ const G_CODE: [[bool; 7]; 10] = [
 ];
 
 /// UPC-E end guard: 010101
-const GUARD_END: [bool; 6] = [false, true, false, true, false, true];
+pub(crate) const GUARD_END: [bool; 6] = [false, true, false, true, false, true];
 
 /// Parity pattern for UPC-E indexed by check digit (0–9).
 /// `false` = L-code, `true` = G-code for positions 0..6.
-const UPCE_PARITY: [[bool; 6]; 10] = [
+pub(crate) const UPCE_PARITY: [[bool; 6]; 10] = [
     [true, true, true, false, false, false], // 0  EEEOOO
     [true, true, false, true, false, false], // 1  EEOEOO
     [true, true, false, false, true, false], // 2  EEOOEO
@@ -56,10 +56,17 @@ const UPCE_PARITY: [[bool; 6]; 10] = [
 
 /// UPC-E barcode encoder.
 ///
-/// Accepts 6-digit (data only), 7-digit (with check digit), or 8-digit input
-/// (with number system 0/1 prefix and check digit).
+/// Accepts, as Zint and ZXing do:
 ///
-/// The number system digit must be 0 or 1 when provided.
+/// - 6 digits: the compressed digits, number system 0;
+/// - 7 digits: number system (0 or 1) and the compressed digits;
+/// - 8 digits: number system, the compressed digits and the check digit,
+///   which is verified.
+///
+/// The check digit is that of the equivalent UPC-A number. The 6 digits must
+/// be the zero-suppressed form of that UPC-A number (GS1 General
+/// Specifications 5.2.2.4.2); other combinations, such as `541009`, are
+/// rejected as Zint does.
 ///
 /// # Example
 ///
@@ -113,19 +120,20 @@ fn parse_and_validate(input: &str) -> Result<(u8, [u8; 6], u8), EncodeError> {
             Ok((0, six, check))
         }
         7 => {
-            // 6 data digits + check digit
+            // Number system + 6 data digits
             let mut buf = [0u8; 7];
             for (i, c) in trimmed.chars().enumerate() {
                 buf[i] = c as u8 - b'0';
             }
-            let six = [buf[0], buf[1], buf[2], buf[3], buf[4], buf[5]];
-            let provided_check = buf[6];
-            let upca = expand_to_upca(0, &six);
-            let expected = check_digit(&upca[..11]);
-            if provided_check != expected {
-                return Err(EncodeError::InvalidInput("UPC-E check digit mismatch"));
+            let ns = buf[0];
+            if ns > 1 {
+                return Err(EncodeError::InvalidInput(
+                    "UPC-E number system must be 0 or 1",
+                ));
             }
-            Ok((0, six, expected))
+            let six = [buf[1], buf[2], buf[3], buf[4], buf[5], buf[6]];
+            let upca = expand_to_upca(ns, &six);
+            Ok((ns, six, check_digit(&upca[..11])))
         }
         8 => {
             // Number system + 6 data digits + check digit
@@ -152,6 +160,33 @@ fn parse_and_validate(input: &str) -> Result<(u8, [u8; 6], u8), EncodeError> {
             "UPC-E input must be 6, 7, or 8 digits",
         )),
     }
+    .and_then(|(ns, six, check)| {
+        if compress_upca(&expand_to_upca(ns, &six)) == Some(six) {
+            Ok((ns, six, check))
+        } else {
+            Err(EncodeError::InvalidInput(
+                "UPC-E digits are not the zero-suppressed form of a UPC-A number",
+            ))
+        }
+    })
+}
+
+/// Zero-suppresses a UPC-A number (number system, 5 manufacturer and 5 product
+/// digits) to its 6 UPC-E digits, or `None` if it has no UPC-E form (GS1
+/// General Specifications 5.2.2.4.2).
+fn compress_upca(upca: &[u8; 12]) -> Option<[u8; 6]> {
+    let (m, p) = (&upca[1..6], &upca[6..11]);
+    if m[2] <= 2 && m[3..5] == [0, 0] && p[..2] == [0, 0] {
+        Some([m[0], m[1], p[2], p[3], p[4], m[2]])
+    } else if m[3..5] == [0, 0] && p[..3] == [0, 0, 0] {
+        Some([m[0], m[1], m[2], p[3], p[4], 3])
+    } else if m[4] == 0 && p[..4] == [0, 0, 0, 0] {
+        Some([m[0], m[1], m[2], m[3], p[4], 4])
+    } else if m[4] != 0 && p[..4] == [0, 0, 0, 0] && p[4] >= 5 {
+        Some([m[0], m[1], m[2], m[3], m[4], p[4]])
+    } else {
+        None
+    }
 }
 
 /// Expand a UPC-E number to the equivalent 12-digit UPC-A number.
@@ -160,7 +195,7 @@ fn parse_and_validate(input: &str) -> Result<(u8, [u8; 6], u8), EncodeError> {
 /// - 0, 1, 2: manufacturer = d[0..2] + last digit + "0000", product = d[2..5]
 /// - 3: manufacturer = d[0..3] + "00000", product = d[3..5]  
 /// - 4: manufacturer = d[0..4] + "00000", product = d[4..5] (padded)
-/// - 5-9: manufacturer = d[0..5] + "00000", product = "0000" + d[5]
+/// - 5-9: manufacturer = d[0..5] + "00000", product = "0000" + `d[5]`
 pub fn expand_to_upca(number_system: u8, six: &[u8; 6]) -> [u8; 12] {
     let mut upca = [0u8; 12];
     upca[0] = number_system;
@@ -347,5 +382,52 @@ mod tests {
     fn test_svg_output() {
         let svg = UpcE::encode("01234505").unwrap().to_svg_string();
         assert!(svg.starts_with("<svg "));
+    }
+
+    #[test]
+    fn test_seven_digits_are_number_system_and_data() {
+        // "1123450": number system 1 with 123450, as in Zint and ZXing.
+        let mut a = [false; 128];
+        let mut b = [false; 128];
+        UpcE::encode_into("1123450", &mut a).unwrap();
+        let upca = expand_to_upca(1, &[1, 2, 3, 4, 5, 0]);
+        let check = (b'0' + check_digit(&upca[..11])) as char;
+        let mut eight = [0u8; 8];
+        eight[..7].copy_from_slice(b"1123450");
+        eight[7] = check as u8;
+        UpcE::encode_into(core::str::from_utf8(&eight).unwrap(), &mut b).unwrap();
+        assert_eq!(a, b);
+    }
+
+    #[test]
+    fn test_rejects_non_canonical_zero_suppression() {
+        let mut buf = [false; 128];
+        // 541009 expands to 05410000009, whose UPC-E form is 540091.
+        for input in ["541009", "921084", "067607", "120453"] {
+            assert_eq!(
+                UpcE::encode_into(input, &mut buf),
+                Err(EncodeError::InvalidInput(
+                    "UPC-E digits are not the zero-suppressed form of a UPC-A number"
+                )),
+                "{input}"
+            );
+        }
+        assert!(UpcE::encode_into("540091", &mut buf).is_ok());
+    }
+
+    #[test]
+    fn test_compress_inverts_expand() {
+        // Every 6-digit form that compress accepts expands back to itself.
+        for v in 0..1_000_000u32 {
+            let mut six = [0u8; 6];
+            let mut x = v;
+            for d in six.iter_mut().rev() {
+                *d = (x % 10) as u8;
+                x /= 10;
+            }
+            if let Some(back) = compress_upca(&expand_to_upca(0, &six)) {
+                assert_eq!(compress_upca(&expand_to_upca(0, &back)), Some(back));
+            }
+        }
     }
 }

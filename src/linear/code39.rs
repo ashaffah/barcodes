@@ -19,7 +19,7 @@ use crate::common::{
 // This alternative representation is kept for documentation purposes.
 
 // ---- Encoding table --------------------------------------------------------
-const CODE39_TABLE: &[(char, [bool; 9])] = &[
+pub(crate) const CODE39_TABLE: &[(char, [bool; 9])] = &[
     (
         '0',
         [false, false, false, true, true, false, true, false, false],

@@ -17,13 +17,13 @@ use crate::common::{
 
 /// Element widths for a Codabar character: 7 elements in bar/space order
 /// (bar, space, bar, space, bar, space, bar).  `true` = wide, `false` = narrow.
-type Pattern = [bool; 7];
+pub(crate) type Pattern = [bool; 7];
 
 const N: bool = false;
 const W: bool = true;
 
 /// Data characters paired with their element-width patterns.
-const CODABAR_CHARS: &[(char, Pattern)] = &[
+pub(crate) const CODABAR_CHARS: &[(char, Pattern)] = &[
     ('0', [N, N, N, N, N, W, W]),
     ('1', [N, N, N, N, W, W, N]),
     ('2', [N, N, N, W, N, N, W]),
@@ -43,10 +43,10 @@ const CODABAR_CHARS: &[(char, Pattern)] = &[
 ];
 
 /// Start/stop characters paired with their element-width patterns.
-const CODABAR_GUARDS: &[(char, Pattern)] = &[
+pub(crate) const CODABAR_GUARDS: &[(char, Pattern)] = &[
     ('A', [N, N, W, W, N, W, N]),
-    ('B', [N, N, N, W, N, W, W]),
-    ('C', [N, W, N, W, N, N, W]),
+    ('B', [N, W, N, W, N, N, W]),
+    ('C', [N, N, N, W, N, W, W]),
     ('D', [N, N, N, W, W, W, N]),
 ];
 
@@ -194,6 +194,17 @@ mod tests {
         // A has 3 wide -> 4 + 9 = 13; '0' has 2 wide -> 5 + 6 = 11;
         // B has 3 wide -> 13. Plus two 1-module gaps.
         assert_eq!(encode_len("0"), 13 + 1 + 11 + 1 + 13);
+    }
+
+    #[test]
+    fn test_start_stop_patterns() {
+        // Narrow/wide sequences (bar first) from the Codabar standard:
+        // A 0011010, B 0101001, C 0001011, D 0001110.
+        let guard = |c: char| CODABAR_GUARDS.iter().find(|g| g.0 == c).unwrap().1;
+        assert_eq!(guard('A'), [N, N, W, W, N, W, N]);
+        assert_eq!(guard('B'), [N, W, N, W, N, N, W]);
+        assert_eq!(guard('C'), [N, N, N, W, N, W, W]);
+        assert_eq!(guard('D'), [N, N, N, W, W, W, N]);
     }
 
     #[cfg(feature = "alloc")]

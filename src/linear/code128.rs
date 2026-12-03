@@ -7,9 +7,8 @@
 //! - **Code 128B** — ASCII 32–127 (all printable ASCII).
 //! - **Code 128C** — pairs of digits 00–99 (compact numeric encoding).
 //!
-//! This encoder auto-selects a single start code (A, B, or C) based on the
-//! input and encodes all data using that subset.  Mixed-subset encoding is not
-//! yet supported.
+//! The encoder switches between subsets (start code, CODE A/B/C latches and
+//! SHIFT) so that the symbol has the fewest symbol characters possible.
 //!
 //! # Symbol layout
 //!
@@ -173,68 +172,194 @@ pub(crate) const STOP: u8 = 106;
 /// FNC1 special function character (symbol value 102).
 pub(crate) const FNC1: u8 = 102;
 
-// ---- Subset detection ------------------------------------------------------
+// ---- Special symbol values ------------------------------------------------
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Subset {
-    A,
-    B,
-    C,
+/// SHIFT: the next character is taken from the other of subsets A and B.
+const SHIFT: u8 = 98;
+/// Latch to subset C (in A and B).
+const CODE_C: u8 = 99;
+/// Latch to subset B (in A and C).
+const CODE_B: u8 = 100;
+/// Latch to subset A (in B and C).
+const CODE_A: u8 = 101;
+
+// ---- Shortest encodation ---------------------------------------------------
+
+const A: usize = 0;
+const B: usize = 1;
+const C: usize = 2;
+
+/// One input position: a byte, or an FNC1 function character.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Token {
+    Byte(u8),
+    Fnc1,
 }
 
-/// Determine the most appropriate subset for `input`.
-///
-/// - Code C is selected when the input consists entirely of an even number of digits.
-/// - Code A is selected when the input contains characters in ASCII 0–31 (control).
-/// - Code B is selected otherwise (all printable ASCII).
-fn best_subset(input: &[u8]) -> Result<Subset, EncodeError> {
-    // Code C: all digits, even length
-    if input.len() >= 2
-        && input.len().is_multiple_of(2)
-        && input.iter().all(|&b| b.is_ascii_digit())
-    {
-        return Ok(Subset::C);
+/// How a DP state was reached, for backtracking.
+#[derive(Clone, Copy)]
+enum Step {
+    Start,
+    Latch { from: usize },
+    Fnc1,
+    Char,
+    Shift,
+    Pair,
+}
+
+fn in_a(b: u8) -> bool {
+    b < 0x60
+}
+
+fn in_b(b: u8) -> bool {
+    (0x20..0x80).contains(&b)
+}
+
+fn value_a(b: u8) -> u8 {
+    if b < 0x20 { b + 64 } else { b - 0x20 }
+}
+
+fn value_b(b: u8) -> u8 {
+    b - 0x20
+}
+
+/// Encodes `data` (ASCII 0-127) into Code 128 symbol values, start code
+/// included and check and stop excluded, using the fewest symbols. With
+/// `gs_is_fnc1` a GS byte (0x1D) becomes FNC1; with `leading_fnc1` an FNC1
+/// follows the start code (GS1-128). Returns the number of values written.
+pub(crate) fn encode_data(
+    data: &[u8],
+    gs_is_fnc1: bool,
+    leading_fnc1: bool,
+    out: &mut [u8],
+) -> Result<usize, EncodeError> {
+    let lead = leading_fnc1 as usize;
+    let n = data.len() + lead;
+    if n > MAX_DATA {
+        return Err(EncodeError::DataTooLong);
+    }
+    let token = |i: usize| -> Token {
+        if i < lead {
+            return Token::Fnc1;
+        }
+        let b = data[i - lead];
+        if gs_is_fnc1 && b == 0x1D {
+            Token::Fnc1
+        } else {
+            Token::Byte(b)
+        }
+    };
+    let digit = |i: usize| i < n && matches!(token(i), Token::Byte(b) if b.is_ascii_digit());
+
+    // cost[i][s]: fewest symbols that encode the first i tokens and leave
+    // subset s active. prev[i][s] records the step that reached it.
+    const INF: u16 = u16::MAX;
+    let mut cost = [[INF; 3]; MAX_DATA + 1];
+    let mut prev = [[(0u16, 0u8, Step::Start); 3]; MAX_DATA + 1];
+    cost[0] = [1; 3];
+
+    for i in 0..=n {
+        // Latching costs one symbol and changes subset without consuming input.
+        let base = cost[i];
+        for t in 0..3 {
+            for (s, &c) in base.iter().enumerate() {
+                if s != t && c != INF && c + 1 < cost[i][t] {
+                    cost[i][t] = c + 1;
+                    prev[i][t] = (i as u16, s as u8, Step::Latch { from: s });
+                }
+            }
+        }
+        if i == n {
+            break;
+        }
+        for s in 0..3 {
+            let c = cost[i][s];
+            if c == INF {
+                continue;
+            }
+            let mut relax = |j: usize, add: u16, step: Step| {
+                if c + add < cost[j][s] {
+                    cost[j][s] = c + add;
+                    prev[j][s] = (i as u16, s as u8, step);
+                }
+            };
+            match token(i) {
+                Token::Fnc1 => relax(i + 1, 1, Step::Fnc1),
+                Token::Byte(b) => match s {
+                    C => {
+                        if digit(i) && digit(i + 1) {
+                            relax(i + 2, 1, Step::Pair);
+                        }
+                    }
+                    A if in_a(b) => relax(i + 1, 1, Step::Char),
+                    A if in_b(b) => relax(i + 1, 2, Step::Shift),
+                    B if in_b(b) => relax(i + 1, 1, Step::Char),
+                    B if in_a(b) => relax(i + 1, 2, Step::Shift),
+                    _ => {}
+                },
+            }
+        }
     }
 
-    // Code A: contains ASCII control chars (0x00–0x1F) or DEL (0x7F)
-    if input.iter().any(|&b| b < 0x20 || b == 0x7F) {
-        // Check that all chars are valid for A (0x00–0x5F)
-        if input.iter().all(|&b| b <= 0x5F || b == 0x7F) {
-            return Ok(Subset::A);
-        }
+    let mut s = (0..3).min_by_key(|&s| cost[n][s]).unwrap_or(B);
+    let total = cost[n][s] as usize;
+    if total == INF as usize {
         return Err(EncodeError::InvalidInput(
-            "input contains characters not encodable in Code 128A",
+            "input contains characters outside the Code 128 character set",
         ));
     }
+    let out = out.get_mut(..total).ok_or(EncodeError::DataTooLong)?;
 
-    // Code B: printable ASCII 0x20–0x7E
-    if input.iter().all(|&b| (0x20..=0x7E).contains(&b)) {
-        return Ok(Subset::B);
+    // Walk back from the end, writing symbol values from the right.
+    let (mut i, mut k) = (n, total);
+    let mut put = |v: u8| {
+        k -= 1;
+        out[k] = v;
+    };
+    loop {
+        let (pi, ps, step) = prev[i][s];
+        let (pi, ps) = (pi as usize, ps as usize);
+        match step {
+            Step::Start => {
+                put([START_A, START_B, START_C][s]);
+                break;
+            }
+            Step::Latch { from } => put(match (from, s) {
+                (_, A) => CODE_A,
+                (_, B) => CODE_B,
+                _ => CODE_C,
+            }),
+            Step::Fnc1 => put(FNC1),
+            Step::Pair => {
+                let (Token::Byte(t), Token::Byte(u)) = (token(pi), token(pi + 1)) else {
+                    unreachable!("pairs are only formed from digits")
+                };
+                put((t - b'0') * 10 + (u - b'0'));
+            }
+            Step::Char | Step::Shift => {
+                let Token::Byte(b) = token(pi) else {
+                    unreachable!("characters come from bytes")
+                };
+                // A shifted character takes its value from the other subset.
+                let use_a = (s == A) == matches!(step, Step::Char);
+                put(if use_a { value_a(b) } else { value_b(b) });
+                if matches!(step, Step::Shift) {
+                    put(SHIFT);
+                }
+            }
+        }
+        i = pi;
+        s = ps;
     }
-
-    Err(EncodeError::InvalidInput(
-        "input contains characters outside the Code 128 character set",
-    ))
-}
-
-// ---- Symbol value calculation ----------------------------------------------
-
-fn symbol_value_a(byte: u8) -> u8 {
-    // Code A encodes ASCII 0x00–0x5F in positions 0–95 and
-    // ASCII DEL (0x7F) is not standard; map 0x00–0x1F → 64–95, 0x20–0x5F → 0–63
-    if byte <= 0x1F { byte + 64 } else { byte - 0x20 }
-}
-
-fn symbol_value_b(byte: u8) -> u8 {
-    // Code B: ASCII 0x20–0x7E → values 0–94
-    byte - 0x20
+    Ok(total)
 }
 
 // ---- Public encoder --------------------------------------------------------
 
 /// Code 128 barcode encoder.
 ///
-/// Supports subsets A, B, and C with automatic subset selection.
+/// Encodes ASCII 0-127 and picks start code, latches and shifts for the
+/// shortest symbol. Characters above 127 (which would need FNC4) are rejected.
 pub struct Code128;
 
 impl BarcodeEncoder for Code128 {
@@ -246,50 +371,17 @@ impl BarcodeEncoder for Code128 {
                 "Code 128 input must not be empty",
             ));
         }
-
-        let bytes = input.as_bytes();
-        if bytes.len() > MAX_DATA {
-            return Err(EncodeError::DataTooLong);
+        if let Some(c) = input.chars().find(|c| !c.is_ascii()) {
+            return Err(EncodeError::InvalidCharacter(c));
         }
-        let subset = best_subset(bytes)?;
 
-        // Collect symbol indices in a fixed stack buffer.
         let mut symbols = [0u8; MAX_SYMBOLS];
-        let mut n = 0;
-
-        // Start code
-        symbols[n] = match subset {
-            Subset::A => START_A,
-            Subset::B => START_B,
-            Subset::C => START_C,
-        };
-        n += 1;
-
-        // Data symbols
-        match subset {
-            Subset::A => {
-                for &b in bytes {
-                    symbols[n] = symbol_value_a(b);
-                    n += 1;
-                }
-            }
-            Subset::B => {
-                for &b in bytes {
-                    symbols[n] = symbol_value_b(b);
-                    n += 1;
-                }
-            }
-            Subset::C => {
-                let mut i = 0;
-                while i + 1 < bytes.len() {
-                    let tens = bytes[i] - b'0';
-                    let units = bytes[i + 1] - b'0';
-                    symbols[n] = tens * 10 + units;
-                    n += 1;
-                    i += 2;
-                }
-            }
-        }
+        let mut n = encode_data(
+            input.as_bytes(),
+            false,
+            false,
+            &mut symbols[..MAX_SYMBOLS - 2],
+        )?;
 
         // Check symbol (weighted modulo-103 sum), then stop.
         symbols[n] = compute_check(&symbols[..n]);
@@ -408,6 +500,107 @@ mod tests {
     #[test]
     fn test_symbology_name() {
         assert_eq!(Code128::symbology_name(), "Code 128");
+    }
+
+    /// Decodes start and data symbol values back to bytes (FNC1 as 0x1D),
+    /// following ISO/IEC 15417 subset rules. Returns the byte count.
+    fn decode(values: &[u8], out: &mut [u8]) -> usize {
+        let mut subset = match values[0] {
+            START_A => A,
+            START_B => B,
+            _ => C,
+        };
+        let (mut n, mut shift) = (0, false);
+        let mut push = |b: u8| {
+            out[n] = b;
+            n += 1;
+        };
+        for &v in &values[1..] {
+            let active = if shift { [B, A, C][subset] } else { subset };
+            shift = false;
+            match (active, v) {
+                (_, FNC1) => push(0x1D),
+                (C, 0..=99) => {
+                    push(b'0' + v / 10);
+                    push(b'0' + v % 10);
+                }
+                (A, 0..=63) | (B, 0..=95) => push(v + 0x20),
+                (A, 64..=95) => push(v - 64),
+                (A | B, SHIFT) => shift = true,
+                (_, CODE_A) => subset = A,
+                (_, CODE_B) => subset = B,
+                (_, CODE_C) => subset = C,
+                _ => panic!("unexpected value {v} in subset {active}"),
+            }
+        }
+        n
+    }
+
+    fn values(input: &[u8], out: &mut [u8; MAX_SYMBOLS]) -> usize {
+        encode_data(input, false, false, out).unwrap()
+    }
+
+    #[test]
+    fn test_random_round_trip() {
+        let mut state = 0x2545_F491_4F6C_DD1Du64;
+        let mut next = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        for _ in 0..2000 {
+            let mut input = [0u8; 64];
+            let len = 1 + (next() % 64) as usize;
+            for b in input[..len].iter_mut() {
+                // Mostly digits and letters, some control characters and DEL.
+                *b = match next() % 10 {
+                    0..=4 => b'0' + (next() % 10) as u8,
+                    5 => (next() % 32) as u8,
+                    6 => 0x7F,
+                    _ => 0x20 + (next() % 95) as u8,
+                };
+            }
+            let mut v = [0u8; MAX_SYMBOLS];
+            let n = values(&input[..len], &mut v);
+            let mut back = [0u8; 128];
+            let m = decode(&v[..n], &mut back);
+            assert_eq!(&back[..m], &input[..len]);
+        }
+    }
+
+    #[test]
+    fn test_mixed_control_and_lower_case() {
+        // Start B, a b c, SHIFT, TAB (A value 73), d e f.
+        let mut v = [0u8; MAX_SYMBOLS];
+        let n = values(b"abc\tdef", &mut v);
+        assert_eq!(&v[..n], &[START_B, 65, 66, 67, SHIFT, 73, 68, 69, 70]);
+        let n = values(b"line1\nline2\nline3", &mut v);
+        let mut back = [0u8; 64];
+        let m = decode(&v[..n], &mut back);
+        assert_eq!(&back[..m], b"line1\nline2\nline3");
+    }
+
+    #[test]
+    fn test_del_is_encoded_in_subset_b() {
+        // DEL is value 95 in subset B; in subset A value 95 is US (0x1F).
+        let mut v = [0u8; MAX_SYMBOLS];
+        let n = values(b"\x01\x7F", &mut v);
+        let mut back = [0u8; 8];
+        let m = decode(&v[..n], &mut back);
+        assert_eq!(&back[..m], b"\x01\x7F");
+    }
+
+    #[test]
+    fn test_shortest_switching() {
+        // Letters then digits: Start B, A B C, CODE C, 6 pairs (11 values)
+        // instead of 19 data values in subset B alone.
+        let mut v = [0u8; MAX_SYMBOLS];
+        let n = values(b"ABC123456789012", &mut v);
+        assert_eq!(n, 11);
+        // An odd digit run: the extra digit goes before the pairs.
+        let n = values(b"12345", &mut v);
+        assert_eq!(n, 5); // Start B/A, 1, CODE C, 23, 45
     }
 
     #[cfg(feature = "alloc")]
