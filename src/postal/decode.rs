@@ -255,7 +255,7 @@ fn scan_postal(
         // tan of the tilt; close enough to the angle in radians this small.
         let slope = tilt as f32 * core::f32::consts::PI / 180.0;
         let rise = (slope.abs() * w as f32) as usize;
-        for y0 in (0..bin.height() + rise).step_by(2) {
+        for y0 in (0..bin.height() + rise).step_by(3) {
             let line_y = |x: usize| {
                 y0 as f32 + x as f32 * slope - if slope > 0.0 { rise as f32 } else { 0.0 }
             };
