@@ -1,0 +1,171 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Barcode scan test</title>
+<style>
+  :root {
+    --bg: #f6f7f9;
+    --card: #ffffff;
+    --text: #1d2125;
+    --muted: #5f6b76;
+    --accent: #1f6feb;
+    --ok: #1a7f37;
+    --border: #d8dee4;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #0d1117;
+      --card: #161b22;
+      --text: #e6edf3;
+      --muted: #8d96a0;
+      --accent: #4493f8;
+      --ok: #3fb950;
+      --border: #30363d;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    padding: 16px;
+    background: var(--bg);
+    color: var(--text);
+    font: 16px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  }
+  main { max-width: 640px; margin: 0 auto; }
+  h1 { font-size: 1.3rem; margin: 0 0 4px; }
+  p.lead { margin: 0 0 16px; color: var(--muted); font-size: 0.95rem; }
+  .buttons { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 16px; }
+  label.button {
+    flex: 1 1 140px;
+    text-align: center;
+    padding: 14px 12px;
+    border-radius: 10px;
+    background: var(--accent);
+    color: #fff;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  label.button.secondary {
+    background: var(--card);
+    color: var(--text);
+    border: 1px solid var(--border);
+  }
+  input[type=file] { display: none; }
+  .card {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 12px;
+    margin-bottom: 12px;
+  }
+  canvas { width: 100%; height: auto; border-radius: 8px; display: block; }
+  #status { color: var(--muted); font-size: 0.9rem; margin: 8px 0; min-height: 1.4em; }
+  .result { padding: 10px 0; border-top: 1px solid var(--border); }
+  .result:first-child { border-top: none; }
+  .format { font-weight: 600; color: var(--ok); }
+  .meta { color: var(--muted); font-size: 0.85rem; }
+  .text { font-family: ui-monospace, Menlo, monospace; word-break: break-all; margin-top: 4px; }
+  .none { color: var(--muted); }
+  label.size { display: flex; align-items: center; gap: 8px; font-size: 0.9rem; color: var(--muted); margin-bottom: 12px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Barcode scan test</h1>
+  <p class="lead">Take or pick a photo of a barcode. The image is converted to grayscale here and decoded on the server by the <code>barcodes</code> crate.</p>
+  <div class="buttons">
+    <label class="button">Take photo<input id="camera" type="file" accept="image/*" capture="environment"></label>
+    <label class="button secondary">Choose image<input id="library" type="file" accept="image/*"></label>
+  </div>
+  <label class="size">Longest side
+    <select id="size">
+      <option value="800">800 px</option>
+      <option value="1200">1200 px</option>
+      <option value="1600" selected>1600 px</option>
+      <option value="2400">2400 px</option>
+    </select>
+  </label>
+  <div id="status"></div>
+  <div class="card" id="results"><div class="none">No image yet.</div></div>
+  <div class="card"><canvas id="preview"></canvas></div>
+</main>
+<script>
+const statusEl = document.getElementById("status");
+const resultsEl = document.getElementById("results");
+const canvas = document.getElementById("preview");
+
+function escapeHtml(s) {
+  return s.replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+}
+
+async function loadImage(file) {
+  // createImageBitmap honours the photo's orientation in current Safari.
+  if (window.createImageBitmap) {
+    try { return await createImageBitmap(file, { imageOrientation: "from-image" }); } catch (e) { /* fall back */ }
+  }
+  return await new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => resolve(img);
+    img.onerror = reject;
+    img.src = URL.createObjectURL(file);
+  });
+}
+
+async function scan(file) {
+  if (!file) return;
+  statusEl.textContent = "Reading image…";
+  resultsEl.innerHTML = "";
+  const img = await loadImage(file);
+  const longest = Number(document.getElementById("size").value);
+  const scale = Math.min(1, longest / Math.max(img.width, img.height));
+  const w = Math.round(img.width * scale), h = Math.round(img.height * scale);
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext("2d", { willReadFrequently: true });
+  ctx.drawImage(img, 0, 0, w, h);
+  const rgba = ctx.getImageData(0, 0, w, h).data;
+  const gray = new Uint8Array(w * h);
+  for (let i = 0, j = 0; i < gray.length; i++, j += 4) {
+    gray[i] = (rgba[j] * 77 + rgba[j + 1] * 150 + rgba[j + 2] * 29) >> 8;
+  }
+  statusEl.textContent = `Decoding ${w}×${h}…`;
+  const started = performance.now();
+  let reply;
+  try {
+    const res = await fetch("/decode", {
+      method: "POST",
+      headers: { "Content-Type": "application/octet-stream", "X-Width": String(w), "X-Height": String(h) },
+      body: gray,
+    });
+    reply = await res.json();
+  } catch (e) {
+    statusEl.textContent = "Request failed: " + e;
+    return;
+  }
+  const roundTrip = Math.round(performance.now() - started);
+  if (reply.error) {
+    statusEl.textContent = "Server: " + reply.error;
+    return;
+  }
+  statusEl.textContent = `${w}×${h}, decoded in ${reply.ms} ms on the server (${roundTrip} ms round trip).`;
+  if (!reply.results.length) {
+    resultsEl.innerHTML = '<div class="none">No barcode found.</div>';
+    return;
+  }
+  resultsEl.innerHTML = reply.results.map(r => `
+    <div class="result">
+      <div class="format">${escapeHtml(r.format)}</div>
+      <div class="meta">${escapeHtml(r.identifier)} · ${r.ms} ms</div>
+      <div class="text">${escapeHtml(r.text)}</div>
+    </div>`).join("");
+}
+
+for (const id of ["camera", "library"]) {
+  const input = document.getElementById(id);
+  input.addEventListener("change", () => { scan(input.files[0]); input.value = ""; });
+}
+</script>
+</body>
+</html>
