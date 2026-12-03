@@ -8,6 +8,7 @@
 
 pub mod aztec;
 mod aztec_decode;
+mod aztec_detect;
 pub mod datamatrix;
 mod datamatrix_decode;
 pub mod pdf417;

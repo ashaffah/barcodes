@@ -10,11 +10,12 @@
 #![forbid(unsafe_code)]
 
 use super::aztec::{Aztec, Gs1Aztec, WORD_SIZE, total_bits_in_layer};
+use super::aztec_detect::detect_aztec;
 use crate::common::decode::{
     BarcodeDecoder, ByteOut, DecodeError, Decoded, Identifier, ImageDecoder, ImageView,
 };
 use crate::common::reed_solomon::{Field, correct};
-use crate::common::scan::{Binary as BinaryImage, MAX_RUNS};
+use crate::common::scan::{Binary as BinaryImage, LocalThreshold, MAX_RUNS};
 use crate::common::types::Encoded;
 
 /// Bits in a full-range 32-layer symbol.
@@ -299,7 +300,11 @@ fn field_for(word_size: usize) -> Field {
 
 /// Decodes a symbol centred in a square matrix (any quiet zone must be the
 /// same on all sides).
-fn decode_aztec(symbol: Encoded, modules: &[bool], out: &mut [u8]) -> Result<Decoded, DecodeError> {
+pub(super) fn decode_aztec(
+    symbol: Encoded,
+    modules: &[bool],
+    out: &mut [u8],
+) -> Result<Decoded, DecodeError> {
     let Encoded::Matrix { width, height } = symbol else {
         return Err(DecodeError::NotFound);
     };
@@ -593,15 +598,45 @@ fn decode_aztec_image(img: &ImageView, out: &mut [u8]) -> Result<Decoded, Decode
     decode_aztec(symbol, &grid, out)
 }
 
+/// A pure image first, then detection with a global threshold, a local one,
+/// and a local one on the negated image.
+fn read_aztec(img: &ImageView, out: &mut [u8]) -> Result<Decoded, DecodeError> {
+    let mut error = match decode_aztec_image(img, out) {
+        Ok(d) => return Ok(d),
+        Err(e @ DecodeError::BufferTooSmall) => return Err(e),
+        Err(e) => e,
+    };
+    let global = BinaryImage::new(img)?;
+    let mut keep = |r: Result<Decoded, DecodeError>| match r {
+        Ok(d) => Some(Ok(d)),
+        Err(e @ DecodeError::BufferTooSmall) => Some(Err(e)),
+        Err(DecodeError::NotFound) => None,
+        Err(e) => {
+            error = e;
+            None
+        }
+    };
+    if let Some(r) = keep(detect_aztec(&global, out)) {
+        return r;
+    }
+    for negated in [false, true] {
+        let t = LocalThreshold::new(img, negated);
+        if let Some(r) = keep(detect_aztec(&BinaryImage::local(img, &t), out)) {
+            return r;
+        }
+    }
+    Err(error)
+}
+
 impl ImageDecoder for Aztec {
     fn decode_image(image: &ImageView<'_>, out: &mut [u8]) -> Result<Decoded, DecodeError> {
-        decode_aztec_image(image, out)
+        read_aztec(image, out)
     }
 }
 
 impl ImageDecoder for Gs1Aztec {
     fn decode_image(image: &ImageView<'_>, out: &mut [u8]) -> Result<Decoded, DecodeError> {
-        let d = decode_aztec_image(image, out)?;
+        let d = read_aztec(image, out)?;
         if !matches!(d.identifier.as_str(), "]z1" | "]z4") {
             return Err(DecodeError::NotFound);
         }

@@ -422,6 +422,79 @@ impl Perspective {
         Some(q2s.times(&s2q))
     }
 
+    /// The map that best takes each of `from` to the same index of `to`
+    /// (least squares over the projective equations, with both point sets
+    /// shifted and scaled to unit size first so the system is well
+    /// conditioned). Needs at least 4 pairs.
+    pub(crate) fn fit(from: &[(f32, f32)], to: &[(f32, f32)]) -> Option<Self> {
+        let n = from.len().min(to.len());
+        if n < 4 {
+            return None;
+        }
+        let norm = |pts: &[(f32, f32)]| {
+            let (mut mx, mut my) = (0f64, 0f64);
+            for p in &pts[..n] {
+                mx += p.0 as f64;
+                my += p.1 as f64;
+            }
+            let (mx, my) = (mx / n as f64, my / n as f64);
+            let mut d = 0f64;
+            for p in &pts[..n] {
+                d += (p.0 as f64 - mx).abs() + (p.1 as f64 - my).abs();
+            }
+            let s = if d > 0.0 { 2.0 * n as f64 / d } else { 1.0 };
+            (mx, my, s)
+        };
+        let (fx, fy, fs) = norm(from);
+        let (tx, ty, ts) = norm(to);
+        // Normal equations A^T A h = A^T b for h = (h11 h12 h13 h21 h22 h23 h31 h32).
+        let mut m = [[0f64; 9]; 8];
+        for i in 0..n {
+            let (x, y) = ((from[i].0 as f64 - fx) * fs, (from[i].1 as f64 - fy) * fs);
+            let (u, v) = ((to[i].0 as f64 - tx) * ts, (to[i].1 as f64 - ty) * ts);
+            for (row, rhs) in [
+                ([x, y, 1.0, 0.0, 0.0, 0.0, -u * x, -u * y], u),
+                ([0.0, 0.0, 0.0, x, y, 1.0, -v * x, -v * y], v),
+            ] {
+                for r in 0..8 {
+                    for c in 0..8 {
+                        m[r][c] += row[r] * row[c];
+                    }
+                    m[r][8] += row[r] * rhs;
+                }
+            }
+        }
+        // Gaussian elimination with partial pivoting.
+        for col in 0..8 {
+            let piv = (col..8).max_by(|&a, &b| m[a][col].abs().total_cmp(&m[b][col].abs()))?;
+            if m[piv][col].abs() < 1e-12 {
+                return None;
+            }
+            m.swap(col, piv);
+            for r in 0..8 {
+                if r != col {
+                    let f = m[r][col] / m[col][col];
+                    for c in col..9 {
+                        m[r][c] -= f * m[col][c];
+                    }
+                }
+            }
+        }
+        let h: [f64; 8] = core::array::from_fn(|i| m[i][8] / m[i][i]);
+        // Undo the normalisation: T = N_to^-1 · H · N_from, written for row
+        // vectors as below.
+        let nf = Perspective {
+            a: [fs, 0.0, 0.0, 0.0, fs, 0.0, -fx * fs, -fy * fs, 1.0],
+        };
+        let hm = Perspective {
+            a: [h[0], h[3], h[6], h[1], h[4], h[7], h[2], h[5], 1.0],
+        };
+        let nt_inv = Perspective {
+            a: [1.0 / ts, 0.0, 0.0, 0.0, 1.0 / ts, 0.0, tx, ty, 1.0],
+        };
+        Some(nf.times(&hm).times(&nt_inv))
+    }
+
     /// Maps point (`x`, `y`).
     pub(crate) fn map(&self, x: f32, y: f32) -> (f32, f32) {
         let [a11, a12, a13, a21, a22, a23, a31, a32, a33] = self.a;
@@ -1038,6 +1111,24 @@ pub(crate) mod tests {
             assert!(
                 (x - e.0).abs() < 1e-3 && (y - e.1).abs() < 1e-3,
                 "{f:?} -> {x},{y}, want {e:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_perspective_fit_recovers_map() {
+        let from = [(3.5, 3.5), (30.5, 3.5), (27.5, 27.5), (3.5, 30.5)];
+        let to = [(100.0, 50.0), (180.0, 70.0), (160.0, 140.0), (85.0, 130.0)];
+        let t = Perspective::quad_to_quad(from, to).unwrap();
+        let src: [(f32, f32); 9] =
+            core::array::from_fn(|i| ((i % 3) as f32 * 13.0, (i / 3) as f32 * 11.0 + 2.0));
+        let dst = src.map(|(x, y)| t.map(x, y));
+        let f = Perspective::fit(&src, &dst).unwrap();
+        for (x, y) in [(0.0, 0.0), (17.0, 9.0), (40.0, 40.0)] {
+            let (a, b) = (t.map(x, y), f.map(x, y));
+            assert!(
+                (a.0 - b.0).abs() < 1e-2 && (a.1 - b.1).abs() < 1e-2,
+                "{a:?} {b:?}"
             );
         }
     }
