@@ -20,7 +20,10 @@ use super::databar_expanded::{
 use crate::common::decode::{
     BarcodeDecoder, ByteOut, DecodeError, Decoded, Identifier, ImageDecoder, ImageView, linear_row,
 };
-use crate::common::scan::{Binary, MAX_RUNS, ModuleDecoder, fit_modules, module_count, round};
+use crate::common::scan::{
+    Binary, MAX_RUNS, ModuleDecoder, Rect, barcode_region, each_view, fit_modules, module_count,
+    round,
+};
 use crate::common::types::Encoded;
 
 const ID: Identifier = Identifier::new(b'e', b'0');
@@ -682,8 +685,38 @@ fn decode_stacked_image(
     out: &mut [u8],
     decode: ModuleDecoder,
 ) -> Result<Decoded, DecodeError> {
-    let bin = Binary::new(img)?;
-    let bb = bin.bounding_box().ok_or(DecodeError::NotFound)?;
+    each_view(img, |bin| decode_stacked(bin, out, decode))
+}
+
+/// Reads a stacked symbol from `bin` as seen.
+fn decode_stacked(
+    bin: &Binary,
+    out: &mut [u8],
+    decode: ModuleDecoder,
+) -> Result<Decoded, DecodeError> {
+    // The whole image's dark pixels first (a clean image), then the area
+    // around the most barcode-like row.
+    let whole = bin.bounding_box().ok_or(DecodeError::NotFound)?;
+    let error = match decode_stacked_in(bin, whole, out, decode) {
+        Err(e @ DecodeError::BufferTooSmall) => return Err(e),
+        Err(e) => e,
+        ok => return ok,
+    };
+    let Some(region) = barcode_region(bin) else {
+        return Err(error);
+    };
+    match decode_stacked_in(bin, region, out, decode) {
+        Err(DecodeError::NotFound) => Err(error),
+        r => r,
+    }
+}
+
+fn decode_stacked_in(
+    bin: &Binary,
+    bb: Rect,
+    out: &mut [u8],
+    decode: ModuleDecoder,
+) -> Result<Decoded, DecodeError> {
     let mut runs = [0u16; MAX_RUNS];
     let y = bb.top + (bb.height() / 10).max(1).min(bb.height() - 1);
     let (n, x) = bin.row_runs(y, bb.left, bb.right, &mut runs);

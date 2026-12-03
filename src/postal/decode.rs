@@ -13,7 +13,7 @@ use super::rm4scc::{CHECK_TOP_BOTTOM, RM4KIX, Rm4scc};
 use crate::common::decode::{
     BarcodeDecoder, ByteOut, DecodeError, Decoded, Identifier, ImageDecoder, ImageView,
 };
-use crate::common::scan::{Binary, MAX_RUNS, ModuleDecoder};
+use crate::common::scan::{Binary, MAX_RUNS, ModuleDecoder, Rect, barcode_region, each_view};
 use crate::common::types::Encoded;
 
 const ID: Identifier = Identifier::new(b'X', b'0');
@@ -207,8 +207,170 @@ fn decode_postal_image(
     out: &mut [u8],
     decode: ModuleDecoder,
 ) -> Result<Decoded, DecodeError> {
-    let bin = Binary::new(img)?;
-    let bb = bin.bounding_box().ok_or(DecodeError::NotFound)?;
+    each_view(img, |bin| decode_postal(bin, out, decode))
+}
+
+/// Reads a 4-state symbol from `bin` as seen.
+fn decode_postal(
+    bin: &Binary,
+    out: &mut [u8],
+    decode: ModuleDecoder,
+) -> Result<Decoded, DecodeError> {
+    // The whole image's dark pixels first (a clean image), then the area
+    // around the most barcode-like row.
+    let whole = bin.bounding_box().ok_or(DecodeError::NotFound)?;
+    let error = match decode_postal_in(bin, whole, out, decode) {
+        Err(e @ DecodeError::BufferTooSmall) => return Err(e),
+        Err(e) => e,
+        ok => return ok,
+    };
+    if let Some(region) = barcode_region(bin) {
+        match decode_postal_in(bin, region, out, decode) {
+            Err(DecodeError::NotFound) => {}
+            r => return r,
+        }
+    }
+    match scan_postal(bin, out, decode) {
+        Err(DecodeError::NotFound) => Err(error),
+        r => r,
+    }
+}
+
+/// Finds a 4-state symbol on lines across the image: a line through the
+/// tracker crosses every bar, so a segment of evenly spaced bars of a
+/// count the symbology allows (65 for IMb, 4n + 2 for RM4SCC) is a
+/// candidate. The tracker is only a few pixels high, so lines tilted by up
+/// to 6° are scanned as well as horizontal ones. Each bar is followed up
+/// and down from the line, and bars reaching well above or below the
+/// others are ascenders or descenders.
+fn scan_postal(
+    bin: &Binary,
+    out: &mut [u8],
+    decode: ModuleDecoder,
+) -> Result<Decoded, DecodeError> {
+    let mut runs = [0u16; MAX_RUNS];
+    let mut error = DecodeError::NotFound;
+    let w = bin.width();
+    for tilt in [0i32, 1, -1, 2, -2, 3, -3, 4, -4, 5, -5, 6, -6] {
+        // tan of the tilt; close enough to the angle in radians this small.
+        let slope = tilt as f32 * core::f32::consts::PI / 180.0;
+        let rise = (slope.abs() * w as f32) as usize;
+        for y0 in (0..bin.height() + rise).step_by(2) {
+            let line_y = |x: usize| {
+                y0 as f32 + x as f32 * slope - if slope > 0.0 { rise as f32 } else { 0.0 }
+            };
+            // Runs along the line, light outside the image.
+            let mut n = 0;
+            let mut last = None;
+            for x in 0..w {
+                let d = bin.dark_at(x as f32 + 0.5, line_y(x));
+                if last != Some(d) {
+                    if n == MAX_RUNS {
+                        break;
+                    }
+                    runs[n] = 0;
+                    n += 1;
+                    last = Some(d);
+                }
+                runs[n - 1] += 1;
+            }
+            let first_dark = bin.dark_at(0.5, line_y(0));
+            let dark = |i: usize| i.is_multiple_of(2) == first_dark;
+            let mut x = 0usize;
+            let mut i = 0;
+            while i < n {
+                if !dark(i) {
+                    x += runs[i] as usize;
+                    i += 1;
+                    continue;
+                }
+                // Bars from run i while each bar-plus-gap pitch stays within
+                // 40% of the first.
+                let pitch = runs[i] as u32 + runs.get(i + 1).copied().unwrap_or(0) as u32;
+                let mut k = i;
+                let mut bars = 0;
+                while k < n && dark(k) {
+                    bars += 1;
+                    let p = runs[k] as u32 + if k + 1 < n { runs[k + 1] as u32 } else { pitch };
+                    if k + 1 >= n || 10 * p.abs_diff(pitch) > 4 * pitch {
+                        break;
+                    }
+                    k += 2;
+                }
+                if (bars == 65 || (bars >= 10 && (bars - 2) % 4 == 0)) && bars <= MAX_BARS {
+                    match postal_from_line(bin, &line_y, x, &runs[i..i + 2 * bars - 1], out, decode)
+                    {
+                        Ok(d) => return Ok(d),
+                        Err(e @ DecodeError::BufferTooSmall) => return Err(e),
+                        Err(DecodeError::NotFound) => {}
+                        Err(e) => error = e,
+                    }
+                }
+                x += runs[i] as usize;
+                i += 1;
+            }
+        }
+    }
+    Err(error)
+}
+
+/// Classifies the bars crossed by the line `line_y` from `x` (`runs`
+/// alternate bar and gap) and decodes them.
+fn postal_from_line(
+    bin: &Binary,
+    line_y: &dyn Fn(usize) -> f32,
+    x: usize,
+    runs: &[u16],
+    out: &mut [u8],
+    decode: ModuleDecoder,
+) -> Result<Decoded, DecodeError> {
+    let bars = runs.len().div_ceil(2);
+    let mut tops = [0usize; MAX_BARS];
+    let mut bottoms = [0usize; MAX_BARS];
+    let mut at = x;
+    for (b, pair) in runs.chunks(2).enumerate() {
+        let col = at + pair[0] as usize / 2;
+        let y = line_y(col).max(0.0) as usize;
+        let (mut top, mut bottom) = (y, y);
+        while top > 0 && bin.dark(col, top - 1) {
+            top -= 1;
+        }
+        while bottom + 1 < bin.height() && bin.dark(col, bottom + 1) {
+            bottom += 1;
+        }
+        // Distances above and below the line, so a tilted symbol compares
+        // its bars evenly.
+        tops[b] = y - top;
+        bottoms[b] = bottom - y;
+        at += pair.iter().map(|&r| r as usize).sum::<usize>();
+    }
+    let (tops, bottoms) = (&tops[..bars], &bottoms[..bars]);
+    let (t_lo, t_hi) = (
+        *tops.iter().min().unwrap_or(&0),
+        *tops.iter().max().unwrap_or(&0),
+    );
+    let (b_lo, b_hi) = (
+        *bottoms.iter().min().unwrap_or(&0),
+        *bottoms.iter().max().unwrap_or(&0),
+    );
+    let width = 2 * bars - 1;
+    let mut grid = [false; 3 * (2 * MAX_BARS - 1)];
+    for b in 0..bars {
+        // Reaching further up than the midway point: an ascender.
+        grid[2 * b] = 2 * tops[b] > t_lo + t_hi;
+        grid[width + 2 * b] = true;
+        grid[2 * width + 2 * b] = 2 * bottoms[b] > b_lo + b_hi;
+    }
+    let symbol = Encoded::Matrix { width, height: 3 };
+    decode(symbol, &grid[..3 * width], out)
+}
+
+fn decode_postal_in(
+    bin: &Binary,
+    bb: Rect,
+    out: &mut [u8],
+    decode: ModuleDecoder,
+) -> Result<Decoded, DecodeError> {
     let h = bb.height();
     let y = bb.top + h / 2;
     let mut runs = [0u16; MAX_RUNS];

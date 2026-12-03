@@ -243,6 +243,22 @@ impl<'a> Binary<'a> {
             && self.dark(x as usize, y as usize)
     }
 
+    /// The bounding box of the dark pixels inside `r`.
+    pub(crate) fn bounding_box_within(&self, r: Rect) -> Option<Rect> {
+        let dark_row = |y: usize| (r.left..=r.right).any(|x| self.dark(x, y));
+        let top = (r.top..=r.bottom).find(|&y| dark_row(y))?;
+        let bottom = (r.top..=r.bottom).rev().find(|&y| dark_row(y))?;
+        let dark_col = |x: usize| (top..=bottom).any(|y| self.dark(x, y));
+        let left = (r.left..=r.right).find(|&x| dark_col(x))?;
+        let right = (r.left..=r.right).rev().find(|&x| dark_col(x))?;
+        Some(Rect {
+            left,
+            top,
+            right,
+            bottom,
+        })
+    }
+
     /// The bounding box of the dark pixels.
     pub(crate) fn bounding_box(&self) -> Option<Rect> {
         let (w, h) = (self.width(), self.height());
@@ -816,6 +832,110 @@ pub(crate) fn runs_to_modules(runs: &[u16], k: usize, modules: &mut [bool]) -> O
         at = edge;
     }
     Some(at)
+}
+
+/// The area of the most barcode-like row segment and the rows above and
+/// below it that keep at least a third of its colour changes: where a
+/// stacked or 4-state symbol is, apart from the rest of the image.
+/// Segments are runs between separators (runs over 5 times wider than the
+/// ones around them).
+// The loop runs one past the last run to close the final segment.
+#[allow(clippy::needless_range_loop)]
+pub(crate) fn barcode_region(bin: &Binary) -> Option<Rect> {
+    let h = bin.height();
+    let mut runs = [0u16; MAX_RUNS];
+    // (runs, y, x start, x end)
+    let mut best = (0usize, 0usize, 0usize, 0usize);
+    for y in (0..h).step_by((h / 64).max(1)) {
+        let (n, first_dark) = all_runs(bin, y, &mut runs);
+        let dark = |i: usize| i.is_multiple_of(2) == first_dark;
+        let gap = |i: usize| {
+            if i == 0 || i + 1 == n {
+                return !dark(i);
+            }
+            let near = runs[i.saturating_sub(4)..i]
+                .iter()
+                .chain(&runs[i + 1..(i + 5).min(n)]);
+            let (sum, cnt) = near.fold((0u32, 0u32), |(s, c), &r| (s + r as u32, c + 1));
+            runs[i] as u32 * cnt > 5 * sum
+        };
+        let (mut start, mut x, mut seg_x) = (None, 0usize, 0usize);
+        for i in 0..=n {
+            if i == n || gap(i) {
+                if let Some(a) = start.take() {
+                    let count = i - a;
+                    if count > best.0 {
+                        best = (count, y, seg_x, x);
+                    }
+                }
+            } else if start.is_none() && dark(i) {
+                start = Some(i);
+                seg_x = x;
+            }
+            if i < n {
+                x += runs[i] as usize;
+            }
+        }
+    }
+    let (count, y, x0, x1) = best;
+    if count < 20 || x1 <= x0 {
+        return None;
+    }
+    let changes = |y: usize| {
+        (x0 + 1..x1)
+            .filter(|&x| bin.dark(x, y) != bin.dark(x - 1, y))
+            .count()
+    };
+    let keep = |y: usize| changes(y) * 3 >= count;
+    let (mut top, mut bottom) = (y, y);
+    while top > 0 && keep(top - 1) {
+        top -= 1;
+    }
+    while bottom + 1 < h && keep(bottom + 1) {
+        bottom += 1;
+    }
+    bin.bounding_box_within(Rect {
+        left: x0,
+        top,
+        right: x1 - 1,
+        bottom,
+    })
+}
+
+/// Runs `read` on `img` thresholded globally, locally, and locally after
+/// negation (light-on-dark symbols), each in the four quarter turns, until
+/// one decodes. Other errors than [`DecodeError::NotFound`] are kept and
+/// reported if nothing decodes.
+pub(crate) fn each_view(
+    img: &ImageView,
+    mut read: impl FnMut(&Binary) -> Result<Decoded, DecodeError>,
+) -> Result<Decoded, DecodeError> {
+    let mut error = DecodeError::NotFound;
+    let keep = |r: Result<Decoded, DecodeError>, error: &mut DecodeError| match r {
+        Ok(d) => Some(Ok(d)),
+        Err(e @ DecodeError::BufferTooSmall) => Some(Err(e)),
+        Err(DecodeError::NotFound) => None,
+        Err(e) => {
+            *error = e;
+            None
+        }
+    };
+    let global = Binary::new(img)?;
+    for turns in 0..4 {
+        if let Some(r) = keep(read(&global.turned(turns)), &mut error) {
+            return r;
+        }
+    }
+    for negated in [false, true] {
+        let t = LocalThreshold::new(img, negated);
+        let local = Binary::local(img, &t);
+        for turns in 0..4 {
+            if let Some(r) = keep(read(&local.turned(turns)), &mut error) {
+                return r;
+            }
+        }
+    }
+    Err(error)
 }
 
 /// A linear symbology for the image readers: its module decoder and the
