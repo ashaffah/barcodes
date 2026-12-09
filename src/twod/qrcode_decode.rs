@@ -520,4 +520,44 @@ mod tests {
         let d = QrCode::decode_into(r, &buf, &mut out).unwrap();
         assert_eq!(&out[..d.len], b"error correction test 1234567890");
     }
+
+    /// A logo whose dots were removed, as QR styling tools do: the dark modules under it
+    /// are light at their centre, but the logo's ink covers the left third of each.
+    #[test]
+    fn test_image_with_modules_hidden_under_ink() {
+        const SCALE: usize = 12;
+        const QUIET: usize = 4;
+        let input = "HIDDEN UNDER INK";
+        let mut buf = [false; 177 * 177];
+        let r = QrCode::encode_into(input, &mut buf).unwrap();
+        let Encoded::Matrix { width, .. } = r else {
+            panic!()
+        };
+        let mut hidden = [false; 177 * 177];
+        for y in 9..=15 {
+            for x in 7..=17 {
+                hidden[y * width + x] = buf[y * width + x];
+                buf[y * width + x] = false;
+            }
+        }
+        let mut out = [0u8; 256];
+        assert_eq!(
+            QrCode::decode_into(r, &buf, &mut out).unwrap_err(),
+            DecodeError::TooManyErrors,
+            "the hidden modules must be beyond what error correction repairs"
+        );
+
+        let mut px = [255u8; 700 * 700];
+        let (iw, ih) =
+            crate::common::scan::tests::render(&buf, width, width, SCALE as f32, QUIET, &mut px);
+        for i in (0..width * width).filter(|&i| hidden[i]) {
+            let (x0, y0) = ((i % width + QUIET) * SCALE, (i / width + QUIET) * SCALE);
+            for y in y0..y0 + SCALE {
+                px[y * iw + x0..y * iw + x0 + SCALE / 3].fill(0);
+            }
+        }
+        let img = ImageView::new(&px[..iw * ih], iw, ih).unwrap();
+        let d = QrCode::decode_image(&img, &mut out).unwrap();
+        assert_eq!(&out[..d.len], input.as_bytes());
+    }
 }
