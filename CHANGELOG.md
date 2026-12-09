@@ -5,7 +5,7 @@ All notable changes to this project are documented here. The format is based on
 [Semantic Versioning](https://semver.org/) (with `0.x` minor bumps signalling
 breaking changes).
 
-## [Unreleased]
+## [0.3.1] - 2026-12-09
 
 ### Fixed
 
@@ -332,6 +332,7 @@ else { unreachable!() };
 let bars = &buf[..len]; // true = dark module
 ```
 
+[0.3.1]: https://github.com/ashaffah/barcodes/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/ashaffah/barcodes/compare/v0.2.4...v0.3.0
 [0.2.4]: https://github.com/ashaffah/barcodes/compare/v0.2.3...v0.2.4
 [0.2.3]: https://github.com/ashaffah/barcodes/compare/v0.2.2...v0.2.3
