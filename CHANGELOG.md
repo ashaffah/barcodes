@@ -5,6 +5,17 @@ All notable changes to this project are documented here. The format is based on
 [Semantic Versioning](https://semver.org/) (with `0.x` minor bumps signalling
 breaking changes).
 
+## [Unreleased]
+
+### Fixed
+
+- QR Code image decoding reads symbols whose logo hides more modules than error
+  correction repairs, when the logo's ink still covers part of those modules
+  (QR styling tools that hide the dots under the logo make these). When the
+  data of the best located symbol has too many errors at the module centres, it
+  is sampled again at 8 positions a quarter module off-centre. Reed-Solomon
+  still checks each result. Symbols that read at the centres are not affected.
+
 ## [0.3.0] - 2026-12-03
 
 ### Breaking
