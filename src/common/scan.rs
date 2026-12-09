@@ -536,9 +536,22 @@ impl Binary<'_> {
         rows: usize,
         grid: &mut [bool],
     ) -> Result<(), DecodeError> {
+        self.sample_mapped_at(t, cols, rows, (0.0, 0.0), grid)
+    }
+
+    /// Like `sample_mapped`, at `offset` (in modules) from the module centres.
+    pub(crate) fn sample_mapped_at(
+        &self,
+        t: &Perspective,
+        cols: usize,
+        rows: usize,
+        offset: (f32, f32),
+        grid: &mut [bool],
+    ) -> Result<(), DecodeError> {
         let cells = grid.get_mut(..cols * rows).ok_or(DecodeError::NotFound)?;
+        let (ox, oy) = (offset.0 + 0.5, offset.1 + 0.5);
         for (i, cell) in cells.iter_mut().enumerate() {
-            let (x, y) = t.map((i % cols) as f32 + 0.5, (i / cols) as f32 + 0.5);
+            let (x, y) = t.map((i % cols) as f32 + ox, (i / cols) as f32 + oy);
             *cell = self.dark_at(x, y);
         }
         Ok(())

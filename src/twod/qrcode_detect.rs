@@ -15,6 +15,18 @@ use crate::common::scan::{
 
 const FINDER: [u16; 5] = [1, 1, 3, 1, 1];
 const MAX_FINDERS: usize = 32;
+/// Sample positions, in modules from the centre, tried when the data of a
+/// symbol has too many errors at the centres.
+const DAMAGED_SAMPLE_OFFSETS: [(f32, f32); 8] = [
+    (-0.25, 0.0),
+    (0.25, 0.0),
+    (0.0, -0.25),
+    (0.0, 0.25),
+    (-0.25, -0.25),
+    (0.25, -0.25),
+    (-0.25, 0.25),
+    (0.25, 0.25),
+];
 
 #[derive(Clone, Copy, Debug)]
 struct Finder {
@@ -200,7 +212,9 @@ fn module_between(bin: &Binary, a: (f32, f32), b: (f32, f32)) -> Option<f32> {
 /// `bl` with `dim` modules per side. The fourth corner is the bottom-right
 /// alignment pattern: each candidate near its expected place is tried,
 /// nearest first, then the corner of the parallelogram (exact for a symbol
-/// seen head-on).
+/// seen head-on). With `retry_damaged`, data with too many errors is sampled
+/// again off-centre.
+#[allow(clippy::too_many_arguments)]
 fn sample_and_decode(
     bin: &Binary,
     tl: (f32, f32),
@@ -208,6 +222,7 @@ fn sample_and_decode(
     bl: (f32, f32),
     module: f32,
     dim: usize,
+    retry_damaged: bool,
     out: &mut [u8],
 ) -> Result<Decoded, DecodeError> {
     let d = dim as f32;
@@ -259,6 +274,8 @@ fn sample_and_decode(
     };
     let mut grid = [false; 177 * 177];
     let mut error = DecodeError::NotFound;
+    // The first mapping whose format information read but whose data did not correct.
+    let mut damaged = None;
     for &(br, br_mod) in corners[..count].iter().chain(&nearby[..extra]) {
         let t = Perspective::quad_to_quad(
             [(3.5, 3.5), (d - 3.5, 3.5), (br_mod, br_mod), (3.5, d - 3.5)],
@@ -269,7 +286,25 @@ fn sample_and_decode(
         match decode_qr(&grid[..dim * dim], dim, out) {
             Ok(d) => return Ok(d),
             Err(e @ DecodeError::BufferTooSmall) => return Err(e),
-            Err(e) => error = e,
+            Err(e) => {
+                if retry_damaged && e == DecodeError::TooManyErrors && damaged.is_none() {
+                    damaged = Some(t);
+                }
+                error = e;
+            }
+        }
+    }
+    // Dark modules hidden under a logo read light at their centre, but the logo's own ink
+    // can cover part of them. Off-centre samples then read some of them dark, which can
+    // bring the errors back within what Reed-Solomon corrects; it still checks the result.
+    if let Some(t) = damaged {
+        for offset in DAMAGED_SAMPLE_OFFSETS {
+            bin.sample_mapped_at(&t, dim, dim, offset, &mut grid)?;
+            match decode_qr(&grid[..dim * dim], dim, out) {
+                Ok(d) => return Ok(d),
+                Err(e @ DecodeError::BufferTooSmall) => return Err(e),
+                Err(_) => {}
+            }
         }
     }
     Err(error)
@@ -330,7 +365,7 @@ pub(super) fn detect_qr(bin: &Binary, out: &mut [u8]) -> Result<Decoded, DecodeE
     }
     let triples = &mut triples[..t];
     triples.sort_unstable_by(|x, y| x.0.total_cmp(&y.0));
-    for &(_, a, b, c) in triples.iter().take(6) {
+    for (i, &(_, a, b, c)) in triples.iter().take(6).enumerate() {
         let p = [f[a], f[b], f[c]];
         let pt = |i: usize| (p[i].x, p[i].y);
         // The top-left finder is opposite the longest side.
@@ -359,11 +394,15 @@ pub(super) fn detect_qr(bin: &Binary, out: &mut [u8]) -> Result<Decoded, DecodeE
         let est = round(modules) + 7;
         // Dimensions are 4v + 17; try the nearest ones.
         let v = round((est as f32 - 17.0) / 4.0);
-        for v in [v, v + 1, v.saturating_sub(1)] {
+        for (j, v) in [v, v + 1, v.saturating_sub(1)].into_iter().enumerate() {
             if !(1..=40).contains(&v) {
                 continue;
             }
-            match sample_and_decode(bin, tl, tr, bl, module, 4 * v + 17, out) {
+            // Off-centre sampling only for the best fitting triple at its estimated size:
+            // the other candidates are mostly wrong, and retrying each of them doubled the
+            // time spent on unreadable images.
+            let retry_damaged = i == 0 && j == 0;
+            match sample_and_decode(bin, tl, tr, bl, module, 4 * v + 17, retry_damaged, out) {
                 Ok(d) => return Ok(d),
                 Err(e @ DecodeError::BufferTooSmall) => return Err(e),
                 Err(DecodeError::NotFound) => {}
